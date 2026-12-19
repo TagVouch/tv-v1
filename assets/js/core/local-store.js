@@ -1,0 +1,1188 @@
+import { SqlDatabase, initSqlEngine } from './db.js';
+import {
+  SCHEMA_VERSION, ACTION_LABELS, defaultSettings, hydrateAsset, hydrateUser,
+  newId, normalizeNfcUid, nowIso, parseJson
+} from './schema.js';
+import {
+  StoreError, normalizeAssetInput, computeActionUpdate, duplicateAssetDraft,
+  matchesIdentifier, isVerifiedToday as verifiedTodayFn
+} from './store.js';
+import {
+  isValidPin, makePinRecord, verifyPin, pinGuardCheck, pinGuardRecordFailure, pinLockedResult
+} from './auth.js';
+import { assetsToCsv, assetsToJson } from './csv.js';
+import { validateSqliteBytes } from './backup.js';
+import { transitionScanStatus } from './scan-engine.js';
+import {
+  decryptSecretValue, encryptSecretValue, getLocalSecretsKey, isEncryptedValue,
+  setLocalSecretsKey
+} from './secrets.js';
+
+const IDB_NAME = 'tagvouch-local';
+const IDB_STORE = 'kv';
+
+function openIdb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is not available in this browser.'));
+      return;
+    }
+    const request = indexedDB.open(IDB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(IDB_STORE)) request.result.createObjectStore(IDB_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not open IndexedDB.'));
+  });
+}
+
+async function idbGet(key) {
+  const db = await openIdb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbSet(key, value) {
+  const db = await openIdb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbDelete(key) {
+  const db = await openIdb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const ASSET_META_COLUMNS = `
+  id, serial_number, nfc_uid, brand, model, category, location, status,
+  checked_out_by, checked_out_at,
+  purchase_date, description, custom_fields, photo_mime,
+  last_verified_at, last_verified_by, last_verified_method, created_at, updated_at,
+  CASE WHEN photo_blob IS NOT NULL THEN 1 ELSE 0 END AS has_photo
+`;
+
+function mapAssetRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    has_photo: Boolean(row.has_photo),
+    custom_fields: parseJson(row.custom_fields, {})
+  };
+}
+
+function mapScanRow(row) {
+  if (!row) return null;
+  return { ...row, details: parseJson(row.details, {}) };
+}
+
+function mapAuditRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    details: parseJson(row.details, {}),
+    asset_snapshot: parseJson(row.asset_snapshot, null)
+  };
+}
+
+function bytesEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export class LocalStore {
+  constructor() {
+    this.mode = 'local';
+    this.existed = false;
+    this.db = null;
+    this.settings = { ...defaultSettings() };
+    this.fileHandle = null;
+    this.syncState = 'saved';
+    this.needsFilePermission = false;
+    this.lastFileWriteAt = 0;
+    this._pinGuard = null;
+    this.persistTimer = null;
+    this.persistChain = Promise.resolve();
+    this.onSyncChange = null;
+  }
+
+  async init() {
+    const SQL = await initSqlEngine();
+    let bytes = null;
+    let stored = null;
+    try { stored = await idbGet('db'); } catch { stored = null; }
+    if (stored instanceof Uint8Array && stored.length > 100) bytes = stored;
+    else if (stored instanceof ArrayBuffer && stored.byteLength > 100) bytes = new Uint8Array(stored);
+
+    try { this.fileHandle = await idbGet('fileHandle'); } catch { this.fileHandle = null; }
+    try { this.lastFileWriteAt = Number(await idbGet('lastFileWriteAt')) || 0; } catch { this.lastFileWriteAt = 0; }
+    if (this.fileHandle) {
+      try {
+        const permission = await this.fileHandle.queryPermission({ mode: 'readwrite' });
+        if (permission === 'granted') {
+          const file = await this.fileHandle.getFile();
+          const fileBytes = new Uint8Array(await file.arrayBuffer());
+          const check = validateSqliteBytes(fileBytes);
+          if (check.valid) bytes = fileBytes;
+        } else {
+          this.needsFilePermission = true;
+        }
+      } catch {
+        this.needsFilePermission = true;
+      }
+    }
+
+    this.existed = Boolean(bytes);
+    this.db = new SqlDatabase(SQL, bytes);
+    this.reloadSettings();
+    await this.expireStaleScans();
+    if (!bytes) await this.persistNow();
+    return this;
+  }
+
+  getState() {
+    return {
+      mode: 'local',
+      label: 'Local SQLite',
+      sync: this.syncState,
+      linked: Boolean(this.fileHandle),
+      fileName: this.fileHandle?.name || null,
+      needsFilePermission: this.needsFilePermission
+    };
+  }
+
+  emitSync(state = this.syncState) {
+    this.syncState = state;
+    if (typeof this.onSyncChange === 'function') this.onSyncChange(this.getState());
+  }
+
+  reloadSettings() {
+    const defaults = defaultSettings();
+    const rows = this.db.all('SELECT key, value FROM settings');
+    const loaded = {};
+    for (const row of rows) loaded[row.key] = parseJson(row.value, null);
+    this.settings = { ...defaults, ...loaded };
+  }
+
+  getSettings() {
+    const copy = { ...this.settings };
+    const key = getLocalSecretsKey();
+    const encryptedPin = isEncryptedValue(copy.adminPinHash) || isEncryptedValue(copy.adminPinSalt);
+    const encryptedUsers = Boolean(this.db?.get("SELECT 1 AS found FROM authorized_users WHERE user_code LIKE 'enc:v1:%' LIMIT 1"));
+    copy.adminPinSet = Boolean(copy.adminPinHash && copy.adminPinSalt);
+    copy.secretsEnabled = Boolean(key);
+    copy.secretsLocked = Boolean((encryptedPin || encryptedUsers) && !key);
+    delete copy.adminPinHash;
+    delete copy.adminPinSalt;
+    return copy;
+  }
+
+  activeSecretsKey() {
+    return getLocalSecretsKey();
+  }
+
+  async encryptStored(value) {
+    if (value == null || value === '') return value;
+    const key = this.activeSecretsKey();
+    if (!key) return value;
+    return encryptSecretValue(String(value), key);
+  }
+
+  async decryptStored(value) {
+    if (!isEncryptedValue(value)) return value;
+    const key = this.activeSecretsKey();
+    if (!key) {
+      throw new StoreError('This database has encrypted credentials. Enter the secrets key in Admin → Activity & DB Manager.', 'SECRETS_KEY_REQUIRED', 423);
+    }
+    try {
+      return await decryptSecretValue(String(value), key);
+    } catch {
+      throw new StoreError('The secrets key is incorrect for the encrypted credentials in this database.', 'SECRETS_KEY_INVALID', 423);
+    }
+  }
+
+  async updateSettings(patch) {
+    const allowed = ['appName', 'scanTimeoutMs', 'catalogView', 'adminIdleLockMs', 'seededSampleData'];
+    this.db.transaction(() => {
+      for (const key of allowed) {
+        if (patch[key] !== undefined) {
+          this.settings[key] = patch[key];
+          this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, JSON.stringify(patch[key])]);
+        }
+      }
+    });
+    this.schedulePersist();
+    return this.getSettings();
+  }
+
+  pinGuardKey() {
+    return `tagvouch.pinGuard.local.${String(this.settings.adminPinHash || '').slice(0, 16)}`;
+  }
+
+  readPinGuard() {
+    try {
+      const raw = localStorage.getItem(this.pinGuardKey());
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return this._pinGuard;
+    }
+  }
+
+  writePinGuard(guard) {
+    this._pinGuard = guard || null;
+    try {
+      if (guard) localStorage.setItem(this.pinGuardKey(), JSON.stringify(guard));
+      else localStorage.removeItem(this.pinGuardKey());
+    } catch { /* localStorage may be unavailable; keep the in-memory guard */ }
+  }
+
+  async setAdminPin(pin) {
+    if (pin == null || pin === '') {
+      this.settings.adminPinHash = null;
+      this.settings.adminPinSalt = null;
+      this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['adminPinHash', 'null']);
+      this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['adminPinSalt', 'null']);
+    } else {
+      if (!isValidPin(pin)) throw new StoreError('Admin PIN must be 4 to 8 digits.', 'VALIDATION', 422);
+      const record = await makePinRecord(pin);
+      const storedHash = await this.encryptStored(record.hash);
+      const storedSalt = await this.encryptStored(record.salt);
+      this.settings.adminPinHash = storedHash;
+      this.settings.adminPinSalt = storedSalt;
+      this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['adminPinHash', JSON.stringify(storedHash)]);
+      this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['adminPinSalt', JSON.stringify(storedSalt)]);
+    }
+    this.writePinGuard(null);
+    this.schedulePersist();
+    return this.getSettings();
+  }
+
+  async verifyAdminPin(pin) {
+    if (!this.settings.adminPinHash || !this.settings.adminPinSalt) return { ok: true };
+    const guard = this.readPinGuard();
+    const status = pinGuardCheck(guard);
+    if (status.locked) return pinLockedResult(status.retryAfter);
+    let storedHash;
+    let storedSalt;
+    try {
+      storedHash = await this.decryptStored(this.settings.adminPinHash);
+      storedSalt = await this.decryptStored(this.settings.adminPinSalt);
+    } catch (error) {
+      return { ok: false, locked: false, message: error.message || 'Could not decrypt the stored Admin PIN.' };
+    }
+    const valid = await verifyPin(String(pin ?? ''), storedHash, storedSalt);
+    if (valid) {
+      this.writePinGuard(null);
+      return { ok: true };
+    }
+    const result = pinGuardRecordFailure(guard);
+    this.writePinGuard(result.guard);
+    if (result.locked) return pinLockedResult(result.retryAfter);
+    const remaining = result.attemptsRemaining;
+    return {
+      ok: false,
+      locked: false,
+      attemptsRemaining: remaining,
+      message: `Incorrect Admin PIN. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+    };
+  }
+
+  schedulePersist() {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.emitSync('saving');
+    this.persistTimer = setTimeout(() => { this.persistTimer = null; this.persistNow().catch(() => this.emitSync('error')); }, 220);
+  }
+
+  persistNow() {
+    this.persistChain = this.persistChain.then(async () => {
+      if (!this.db) return;
+      const bytes = this.db.exportBytes();
+      try {
+        await idbSet('db', bytes);
+        if (this.fileHandle && !this.needsFilePermission) {
+          const permission = await this.fileHandle.queryPermission({ mode: 'readwrite' });
+          if (permission === 'granted') await this.writeHandle(bytes);
+        }
+        this.emitSync('saved');
+      } catch (error) {
+        this.emitSync('error');
+        throw error;
+      }
+    });
+    return this.persistChain;
+  }
+
+  async writeHandle(bytes) {
+    const writable = await this.fileHandle.createWritable();
+    await writable.write(bytes);
+    await writable.close();
+    this.lastFileWriteAt = Date.now();
+    try { await idbSet('lastFileWriteAt', this.lastFileWriteAt); } catch { /* best-effort */ }
+  }
+
+  supportsFileLink() {
+    return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
+  }
+
+  async requestFilePermission() {
+    if (!this.fileHandle) return { granted: false, action: 'unlinked' };
+    const permission = await this.fileHandle.requestPermission({ mode: 'readwrite' });
+    if (permission !== 'granted') {
+      this.needsFilePermission = true;
+      return { granted: false, action: 'denied' };
+    }
+    this.needsFilePermission = false;
+    let externalNewer = false;
+    let fileBytes = null;
+    try {
+      const file = await this.fileHandle.getFile();
+      fileBytes = new Uint8Array(await file.arrayBuffer());
+      const valid = validateSqliteBytes(fileBytes).valid;
+      const localBytes = this.db.exportBytes();
+      const same = valid && bytesEqual(fileBytes, localBytes);
+      externalNewer = Boolean(!same && valid && fileBytes.length > 100 && file.lastModified > (this.lastFileWriteAt || 0) + 1500);
+    } catch {
+      externalNewer = false;
+    }
+    if (externalNewer) {
+      try {
+        // A synced copy of the .sqlite file changed outside the browser while permission was lapsed.
+        await this.restoreDatabase(fileBytes);
+        this.emitSync('saved');
+        return { granted: true, action: 'loaded-file' };
+      } catch (error) {
+        this.needsFilePermission = true;
+        return { granted: true, action: 'invalid-file', message: error.message };
+      }
+    }
+    await this.persistNow();
+    this.emitSync('saved');
+    return { granted: true, action: 'synced-local' };
+  }
+
+  async linkNewFile(suggestedName = 'inventory.sqlite') {
+    if (typeof window.showSaveFilePicker !== 'function') throw new StoreError('File System Access API is not supported in this browser. Use Backup instead.', 'UNSUPPORTED', 400);
+    const handle = await window.showSaveFilePicker({
+      suggestedName,
+      types: [{ description: 'SQLite database', accept: { 'application/vnd.sqlite3': ['.sqlite', '.db'] } }]
+    });
+    this.fileHandle = handle;
+    this.needsFilePermission = false;
+    try { await idbSet('fileHandle', handle); } catch { /* handle persistence is best-effort */ }
+    await this.persistNow();
+    return handle.name;
+  }
+
+  async openLinkedFile() {
+    if (typeof window.showOpenFilePicker !== 'function') throw new StoreError('File System Access API is not supported in this browser.', 'UNSUPPORTED', 400);
+    const [handle] = await window.showOpenFilePicker({
+      multiple: false,
+      types: [{ description: 'SQLite database', accept: { 'application/vnd.sqlite3': ['.sqlite', '.db'] } }]
+    });
+    const file = await handle.getFile();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await this.restoreDatabase(bytes);
+    this.fileHandle = handle;
+    this.needsFilePermission = false;
+    try { await idbSet('fileHandle', handle); } catch { /* ignore */ }
+    await this.persistNow();
+    return handle.name;
+  }
+
+  async unlinkFile() {
+    this.fileHandle = null;
+    this.needsFilePermission = false;
+    try { await idbDelete('fileHandle'); } catch { /* ignore */ }
+  }
+
+  async testConnection() {
+    return { ok: true, message: 'Local SQLite is ready.' };
+  }
+
+  async listUsers() {
+    const rows = this.db.all('SELECT * FROM authorized_users ORDER BY name COLLATE NOCASE');
+    const users = [];
+    for (const row of rows) {
+      users.push(hydrateUser({ ...row, user_code: await this.decryptStored(row.user_code) }));
+    }
+    return users;
+  }
+
+  async assertUniqueUserCode(code, excludeId = null) {
+    const target = String(code ?? '').trim().toLowerCase();
+    const rows = this.db.all('SELECT id, user_code FROM authorized_users');
+    for (const row of rows) {
+      if (excludeId && row.id === excludeId) continue;
+      const existing = await this.decryptStored(row.user_code);
+      if (String(existing ?? '').trim().toLowerCase() === target) {
+        throw new StoreError('That user code already exists.', 'CONFLICT', 409);
+      }
+    }
+  }
+
+  async loadActiveUserMap() {
+    const rows = this.db.all('SELECT * FROM authorized_users WHERE active = 1');
+    const map = new Map();
+    for (const row of rows) {
+      const plain = await this.decryptStored(row.user_code);
+      const code = String(plain ?? '').trim().toLowerCase();
+      if (code) map.set(code, hydrateUser({ ...row, user_code: plain }));
+    }
+    return map;
+  }
+
+  async createUser(input) {
+    const code = String(input.user_code ?? '').trim();
+    const name = String(input.name ?? '').trim();
+    if (!code) throw new StoreError('User code is required.', 'VALIDATION', 422);
+    if (!name) throw new StoreError('User name is required.', 'VALIDATION', 422);
+    await this.assertUniqueUserCode(code);
+    const id = newId('user');
+    const now = nowIso();
+    const storedCode = await this.encryptStored(code);
+    try {
+      this.db.run('INSERT INTO authorized_users (id, user_code, name, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [
+        id, storedCode, name, input.active === false ? 0 : 1, now, now
+      ]);
+    } catch (error) {
+      if (String(error.message).includes('UNIQUE')) throw new StoreError('That user code already exists.', 'CONFLICT', 409);
+      throw error;
+    }
+    this.schedulePersist();
+    return hydrateUser({ id, user_code: code, name, active: input.active === false ? false : true, created_at: now, updated_at: now });
+  }
+
+  async updateUser(id, patch) {
+    const existing = this.db.get('SELECT * FROM authorized_users WHERE id = ?', [id]);
+    if (!existing) throw new StoreError('Authorized user not found.', 'NOT_FOUND', 404);
+    const existingCode = await this.decryptStored(existing.user_code);
+    const code = patch.user_code !== undefined ? String(patch.user_code).trim() : existingCode;
+    const name = patch.name !== undefined ? String(patch.name).trim() : existing.name;
+    const active = patch.active !== undefined ? (patch.active ? 1 : 0) : existing.active;
+    if (!code || !name) throw new StoreError('User code and name are required.', 'VALIDATION', 422);
+    await this.assertUniqueUserCode(code, id);
+    const storedCode = await this.encryptStored(code);
+    try {
+      this.db.run('UPDATE authorized_users SET user_code = ?, name = ?, active = ?, updated_at = ? WHERE id = ?', [storedCode, name, active, nowIso(), id]);
+    } catch (error) {
+      if (String(error.message).includes('UNIQUE')) throw new StoreError('That user code already exists.', 'CONFLICT', 409);
+      throw error;
+    }
+    this.schedulePersist();
+    const updated = this.db.get('SELECT * FROM authorized_users WHERE id = ?', [id]);
+    return hydrateUser({ ...updated, user_code: code });
+  }
+
+  async deleteUser(id) {
+    this.db.run('DELETE FROM authorized_users WHERE id = ?', [id]);
+    this.schedulePersist();
+    return true;
+  }
+
+  async verifyUserCode(code) {
+    const value = String(code ?? '').trim().toLowerCase();
+    if (!value) return null;
+    const rows = this.db.all('SELECT * FROM authorized_users WHERE active = 1');
+    for (const row of rows) {
+      const stored = await this.decryptStored(row.user_code);
+      if (String(stored ?? '').trim().toLowerCase() === value) {
+        return hydrateUser({ ...row, user_code: stored });
+      }
+    }
+    return null;
+  }
+
+  readSettingRaw(key) {
+    const row = this.db.get('SELECT value FROM settings WHERE key = ?', [key]);
+    return row ? parseJson(row.value, null) : null;
+  }
+
+  async applySecretsKey(newKey) {
+    const nextKey = String(newKey ?? '').trim();
+    const oldKey = getLocalSecretsKey();
+    const rawPinHash = this.readSettingRaw('adminPinHash');
+    const rawPinSalt = this.readSettingRaw('adminPinSalt');
+    const users = this.db.all('SELECT id, user_code FROM authorized_users');
+    const hasEncrypted = isEncryptedValue(rawPinHash) || isEncryptedValue(rawPinSalt)
+      || users.some((row) => isEncryptedValue(row.user_code));
+    if (hasEncrypted && !oldKey && !nextKey) {
+      throw new StoreError('Enter the secrets key to decrypt this database.', 'SECRETS_KEY_REQUIRED', 423);
+    }
+    const candidateKeys = Array.from(new Set([oldKey, nextKey].filter(Boolean)));
+    const decryptExisting = async (value) => {
+      if (!isEncryptedValue(value)) return value;
+      for (const candidate of candidateKeys) {
+        try {
+          return await decryptSecretValue(String(value), candidate);
+        } catch { /* try the next supplied key */ }
+      }
+      throw new StoreError('The secrets key is incorrect for the encrypted credentials in this database.', 'SECRETS_KEY_INVALID', 423);
+    };
+    const applyTarget = async (value) => {
+      if (value == null || value === '' || !nextKey) return value;
+      return encryptSecretValue(String(value), nextKey);
+    };
+    const pinHashPlain = await decryptExisting(rawPinHash);
+    const pinSaltPlain = await decryptExisting(rawPinSalt);
+    const nextPinHash = await applyTarget(pinHashPlain);
+    const nextPinSalt = await applyTarget(pinSaltPlain);
+    const userUpdates = [];
+    for (const row of users) {
+      const plain = await decryptExisting(row.user_code);
+      userUpdates.push({ id: row.id, code: await applyTarget(plain) });
+    }
+    this.db.transaction(() => {
+      if (nextPinHash !== rawPinHash) {
+        this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['adminPinHash', JSON.stringify(nextPinHash)]);
+      }
+      if (nextPinSalt !== rawPinSalt) {
+        this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['adminPinSalt', JSON.stringify(nextPinSalt)]);
+      }
+      for (const item of userUpdates) {
+        this.db.run('UPDATE authorized_users SET user_code = ? WHERE id = ?', [item.code, item.id]);
+      }
+    });
+    setLocalSecretsKey(nextKey);
+    this.reloadSettings();
+    this.schedulePersist();
+    return { ok: true, secretsEnabled: Boolean(nextKey) };
+  }
+
+  listTemplates() {
+    return this.db.all('SELECT * FROM templates ORDER BY name COLLATE NOCASE').map((row) => ({
+      ...row,
+      fields: parseJson(row.fields_json, [])
+    }));
+  }
+
+  async createTemplate(input) {
+    const name = String(input.name ?? '').trim();
+    if (!name) throw new StoreError('Template name is required.', 'VALIDATION', 422);
+    const fields = Array.isArray(input.fields) ? input.fields : [];
+    const id = newId('tpl');
+    const now = nowIso();
+    this.db.run('INSERT INTO templates (id, name, category, fields_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [
+      id, name, String(input.category ?? '').trim(), JSON.stringify(fields), now, now
+    ]);
+    this.schedulePersist();
+    return this.listTemplates().find((tpl) => tpl.id === id);
+  }
+
+  async deleteTemplate(id) {
+    this.db.run('DELETE FROM templates WHERE id = ?', [id]);
+    this.schedulePersist();
+    return true;
+  }
+
+  listAssets() {
+    return this.db.all(`SELECT ${ASSET_META_COLUMNS} FROM assets ORDER BY updated_at DESC`).map(mapAssetRow);
+  }
+
+  getAsset(id) {
+    return mapAssetRow(this.db.get(`SELECT ${ASSET_META_COLUMNS} FROM assets WHERE id = ?`, [id]));
+  }
+
+  getAssetInternal(id) {
+    return mapAssetRow(this.db.get(`SELECT ${ASSET_META_COLUMNS}, photo_blob FROM assets WHERE id = ?`, [id]));
+  }
+
+  findAssetByIdentifier(identifier) {
+    const raw = String(identifier ?? '').trim();
+    if (!raw) return null;
+    const uid = normalizeNfcUid(raw);
+    const row = this.db.get(
+      `SELECT ${ASSET_META_COLUMNS} FROM assets WHERE serial_number = ? COLLATE NOCASE OR nfc_uid = ? LIMIT 1`,
+      [raw, uid]
+    );
+    if (row) return mapAssetRow(row);
+    const assets = this.listAssets();
+    return assets.find((asset) => matchesIdentifier(asset, raw)) || null;
+  }
+
+  async createAsset(input, { audit = true } = {}) {
+    const asset = normalizeAssetInput(input);
+    const now = nowIso();
+    this.db.transaction(() => {
+      this.db.run(`
+        INSERT INTO assets (
+          id, serial_number, nfc_uid, brand, model, category, location, status,
+          checked_out_by, checked_out_at,
+          purchase_date, description, custom_fields, photo_blob, photo_mime,
+          last_verified_at, last_verified_by, last_verified_method, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        asset.id, asset.serial_number, asset.nfc_uid, asset.brand, asset.model, asset.category,
+        asset.location, asset.status, asset.checked_out_by, asset.checked_out_at,
+        asset.purchase_date, asset.description, JSON.stringify(asset.custom_fields),
+        asset.photo_blob || null, asset.photo_mime || null, asset.last_verified_at, asset.last_verified_by,
+        asset.last_verified_method, asset.created_at || now, asset.updated_at || now
+      ]);
+      if (audit) this.insertAudit({ action: 'ASSET_CREATED', asset, user: null, method: 'MANUAL', details: { serial: asset.serial_number } });
+    });
+    this.schedulePersist();
+    return this.getAsset(asset.id);
+  }
+
+  async updateAsset(id, patch) {
+    const existing = this.getAssetInternal(id);
+    if (!existing) throw new StoreError('Asset not found.', 'NOT_FOUND', 404);
+    const merged = normalizeAssetInput(patch, existing);
+    this.db.transaction(() => {
+      this.db.run(`
+        UPDATE assets SET
+          serial_number = ?, nfc_uid = ?, brand = ?, model = ?, category = ?, location = ?,
+          status = ?, checked_out_by = ?, checked_out_at = ?, purchase_date = ?, description = ?,
+          custom_fields = ?, photo_blob = ?,
+          photo_mime = ?, last_verified_at = ?, last_verified_by = ?, last_verified_method = ?, updated_at = ?
+        WHERE id = ?
+      `, [
+        merged.serial_number, merged.nfc_uid, merged.brand, merged.model, merged.category, merged.location,
+        merged.status, merged.checked_out_by, merged.checked_out_at, merged.purchase_date, merged.description,
+        JSON.stringify(merged.custom_fields),
+        merged.photo_blob || null, merged.photo_mime || null, merged.last_verified_at, merged.last_verified_by,
+        merged.last_verified_method, merged.updated_at, id
+      ]);
+      this.insertAudit({ action: 'ASSET_UPDATED', asset: merged, user: null, method: 'MANUAL', details: { serial: merged.serial_number } });
+    });
+    this.schedulePersist();
+    return this.getAsset(id);
+  }
+
+  async deleteAsset(id) {
+    const asset = this.getAsset(id);
+    if (!asset) return false;
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM assets WHERE id = ?', [id]);
+      this.insertAudit({ action: 'ASSET_DELETED', asset, user: null, method: 'MANUAL', details: { serial: asset.serial_number } });
+    });
+    this.schedulePersist();
+    return true;
+  }
+
+  async duplicateAsset(id, opts = {}) {
+    const asset = this.getAssetInternal(id);
+    if (!asset) throw new StoreError('Asset not found.', 'NOT_FOUND', 404);
+    const used = new Set(this.db.all('SELECT serial_number FROM assets').map((row) => row.serial_number));
+    const draft = duplicateAssetDraft(asset, used, opts);
+    return this.createAsset(draft);
+  }
+
+  async batchCreateAssets(inputs) {
+    const created = [];
+    this.db.transaction(() => {
+      for (const input of inputs) {
+        const asset = normalizeAssetInput(input);
+        const now = nowIso();
+        this.db.run(`
+          INSERT INTO assets (
+            id, serial_number, nfc_uid, brand, model, category, location, status,
+            checked_out_by, checked_out_at,
+            purchase_date, description, custom_fields, photo_blob, photo_mime,
+            last_verified_at, last_verified_by, last_verified_method, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          asset.id, asset.serial_number, asset.nfc_uid, asset.brand, asset.model, asset.category,
+          asset.location, asset.status, asset.checked_out_by, asset.checked_out_at,
+          asset.purchase_date, asset.description, JSON.stringify(asset.custom_fields),
+          null, null, null, null, null, asset.created_at || now, asset.updated_at || now
+        ]);
+        created.push({ id: asset.id, serial_number: asset.serial_number });
+      }
+      this.insertAudit({
+        action: 'PROVISIONED', asset: null, user: null, method: 'MANUAL',
+        details: { count: created.length, serials: created.map((a) => a.serial_number) }
+      });
+    });
+    this.schedulePersist();
+    return created.map((item) => this.getAsset(item.id));
+  }
+
+  async setAssetPhoto(id, blobOrBytes, mime = 'image/jpeg') {
+    const bytes = blobOrBytes instanceof Uint8Array
+      ? blobOrBytes
+      : new Uint8Array(await blobOrBytes.arrayBuffer());
+    this.db.run('UPDATE assets SET photo_blob = ?, photo_mime = ?, updated_at = ? WHERE id = ?', [bytes, mime, nowIso(), id]);
+    this.schedulePersist();
+    return this.getAsset(id);
+  }
+
+  getAssetPhoto(id) {
+    const row = this.db.get('SELECT photo_blob, photo_mime FROM assets WHERE id = ?', [id]);
+    if (!row || !row.photo_blob) return null;
+    const bytes = row.photo_blob instanceof Uint8Array ? row.photo_blob : new Uint8Array(row.photo_blob);
+    return { blob: new Blob([bytes], { type: row.photo_mime || 'image/jpeg' }), mime: row.photo_mime || 'image/jpeg' };
+  }
+
+  async removeAssetPhoto(id) {
+    this.db.run('UPDATE assets SET photo_blob = NULL, photo_mime = NULL, updated_at = ? WHERE id = ?', [nowIso(), id]);
+    this.schedulePersist();
+    return this.getAsset(id);
+  }
+
+  createScan({ identifier, expected_identifier = null, method = 'MANUAL', action = 'LOOKUP', asset_id = null, details = {}, user_code = null } = {}) {
+    const now = nowIso();
+    const timeout = Number(this.settings.scanTimeoutMs) || 120000;
+    const scan = {
+      id: newId('scan'),
+      asset_id,
+      identifier: String(identifier ?? '').trim(),
+      expected_identifier: expected_identifier ? String(expected_identifier).trim() : null,
+      method,
+      action,
+      status: 'PENDING',
+      user_code: user_code || null,
+      user_name: null,
+      failure_reason: null,
+      details: details || {},
+      created_at: now,
+      updated_at: now,
+      expires_at: new Date(Date.now() + timeout).toISOString(),
+      completed_at: null
+    };
+    this.db.run(`
+      INSERT INTO scan_events (
+        id, asset_id, identifier, expected_identifier, method, action, status,
+        user_code, user_name, failure_reason, details, created_at, updated_at, expires_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      scan.id, scan.asset_id, scan.identifier, scan.expected_identifier, scan.method, scan.action,
+      scan.status, scan.user_code, scan.user_name, scan.failure_reason, JSON.stringify(scan.details),
+      scan.created_at, scan.updated_at, scan.expires_at, scan.completed_at
+    ]);
+    this.schedulePersist();
+    return { ...scan };
+  }
+
+  getScan(id) {
+    return mapScanRow(this.db.get('SELECT * FROM scan_events WHERE id = ?', [id]));
+  }
+
+  async updateScan(id, patch) {
+    const existing = this.getScan(id);
+    if (!existing) throw new StoreError('Scan event not found.', 'NOT_FOUND', 404);
+    let status = patch.status !== undefined ? patch.status : existing.status;
+    if (status !== existing.status) status = transitionScanStatus(existing.status, status);
+    const now = nowIso();
+    const terminal = ['COMPLETED', 'UNFINISHED', 'UNAUTHORIZED_ATTEMPT', 'MISMATCH'].includes(status);
+    const results = {
+      status,
+      asset_id: patch.asset_id !== undefined ? patch.asset_id : existing.asset_id,
+      user_code: patch.user_code !== undefined ? patch.user_code : existing.user_code,
+      user_name: patch.user_name !== undefined ? patch.user_name : existing.user_name,
+      failure_reason: patch.failure_reason !== undefined ? patch.failure_reason : existing.failure_reason,
+      details: patch.details !== undefined ? patch.details : existing.details,
+      completed_at: patch.completed_at !== undefined ? patch.completed_at : (terminal ? (existing.completed_at || now) : null)
+    };
+    this.db.run(`
+      UPDATE scan_events SET status = ?, asset_id = ?, user_code = ?, user_name = ?, failure_reason = ?,
+        details = ?, updated_at = ?, completed_at = ? WHERE id = ?
+    `, [results.status, results.asset_id, results.user_code, results.user_name, results.failure_reason,
+      JSON.stringify(results.details || {}), now, results.completed_at, id]);
+    this.schedulePersist();
+    return this.getScan(id);
+  }
+
+  listScans({ limit = 300, status = '', search = '', action = '' } = {}) {
+    const rows = this.db.all('SELECT * FROM scan_events ORDER BY created_at DESC LIMIT ?', [Math.max(1, Math.min(2000, Number(limit) || 300))]);
+    const q = String(search || '').trim().toLowerCase();
+    return rows.map(mapScanRow).filter((scan) => {
+      if (status && scan.status !== status) return false;
+      if (action && scan.action !== action) return false;
+      if (q) {
+        const hay = [scan.identifier, scan.expected_identifier, scan.user_code, scan.user_name, scan.status, scan.method, scan.action].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  async expireStaleScans(now = nowIso()) {
+    const result = this.db.run(
+      "UPDATE scan_events SET status = 'UNFINISHED', failure_reason = COALESCE(failure_reason, 'Auto-timeout'), completed_at = ?, updated_at = ? WHERE status = 'PENDING' AND expires_at <= ?",
+      [now, now, now]
+    );
+    if (result.changes > 0) this.schedulePersist();
+    return result.changes || 0;
+  }
+
+  insertAudit({ action, asset = null, user = null, method = 'MANUAL', details = {}, scanId = null }) {
+    const now = nowIso();
+    const snapshot = asset ? {
+      id: asset.id,
+      serial_number: asset.serial_number,
+      brand: asset.brand,
+      model: asset.model,
+      category: asset.category,
+      location: asset.location,
+      status: asset.status,
+      checked_out_by: asset.checked_out_by
+    } : null;
+    const row = {
+      id: newId('audit'),
+      created_at: now,
+      action,
+      asset_id: asset?.id || null,
+      asset_snapshot: snapshot ? JSON.stringify(snapshot) : null,
+      user_id: user?.id || null,
+      user_code: user?.user_code || null,
+      user_name: user?.name || (action === 'VERIFIED_PRESENT' ? 'Direct scan' : null),
+      method: method || null,
+      details: JSON.stringify(details || {}),
+      scan_id: scanId || null
+    };
+    this.db.run(`
+      INSERT INTO audit_logs (id, created_at, action, asset_id, asset_snapshot, user_id, user_code, user_name, method, details, scan_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [row.id, row.created_at, row.action, row.asset_id, row.asset_snapshot, row.user_id, row.user_code, row.user_name, row.method, row.details, row.scan_id]);
+    return mapAuditRow(row);
+  }
+
+  async addAudit(entry) {
+    const audit = this.insertAudit(entry);
+    this.schedulePersist();
+    return audit;
+  }
+
+  listAudit({ limit = 300, action = '', search = '', from = '', to = '' } = {}) {
+    const clauses = [];
+    const params = [];
+    if (action) { clauses.push('action = ?'); params.push(action); }
+    if (from) { clauses.push('created_at >= ?'); params.push(from); }
+    if (to) { clauses.push('created_at <= ?'); params.push(to); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(Math.max(1, Math.min(3000, Number(limit) || 300)));
+    const rows = this.db.all(`SELECT * FROM audit_logs ${where} ORDER BY created_at DESC LIMIT ?`, params).map(mapAuditRow);
+    const q = String(search || '').trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) => {
+      const hay = [
+        row.action, row.user_code, row.user_name, row.method,
+        row.asset_snapshot?.serial_number, row.asset_snapshot?.brand,
+        row.asset_snapshot?.model, JSON.stringify(row.details)
+      ].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  async completeAction({
+    assetId, action, method = 'MANUAL', identifier = '', expectedIdentifier = null,
+    userCode = '', scanId = null, autoVerify = false, details = {}
+  }) {
+    const needsUserLookup = !autoVerify || Boolean(userCode);
+    const userMap = needsUserLookup ? await this.loadActiveUserMap() : null;
+    const findUser = (code) => {
+      const key = String(code ?? '').trim().toLowerCase();
+      return key && userMap ? (userMap.get(key) || null) : null;
+    };
+    const result = this.db.transaction(() => {
+      const asset = this.getAsset(assetId);
+      if (!asset) throw new StoreError('Asset not found.', 'NOT_FOUND', 404);
+      let scan = scanId ? this.getScan(scanId) : null;
+      if (!scan) {
+        scan = this.createScan({ identifier, expected_identifier: expectedIdentifier, method, action, asset_id: assetId, details, user_code: userCode || null });
+      }
+      const now = nowIso();
+
+      if (identifier && !matchesIdentifier(asset, identifier)) {
+        this.db.run(
+          "UPDATE scan_events SET status = 'MISMATCH', asset_id = ?, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+          [assetId, 'Scanned identifier does not match target asset.', now, now, scan.id]
+        );
+        this.insertAudit({
+          action: 'VERIFIED_MISMATCH', asset, user: null, method,
+          details: { scanned: identifier, expected_serial: asset.serial_number, expected_uid: asset.nfc_uid, requested_action: action },
+          scanId: scan.id
+        });
+        return { error: new StoreError('Scanned tag does not match this item.', 'MISMATCH', 409) };
+      }
+
+      let user = null;
+      if (!autoVerify) {
+        user = findUser(userCode);
+        if (!user) {
+          this.db.run(
+            "UPDATE scan_events SET status = 'UNAUTHORIZED_ATTEMPT', asset_id = ?, user_code = ?, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+            [assetId, userCode || null, 'Invalid or inactive user code.', now, now, scan.id]
+          );
+          this.insertAudit({
+            action: 'UNAUTHORIZED_ATTEMPT', asset, user: null, method,
+            details: { attempted_user_code: userCode || '', requested_action: action, scan_status: 'UNAUTHORIZED_ATTEMPT' },
+            scanId: scan.id
+          });
+          return { error: new StoreError('User code is not authorized or is inactive.', 'UNAUTHORIZED', 401) };
+        }
+      } else {
+        const scanUser = userCode ? findUser(userCode) : null;
+        user = scanUser || { id: null, user_code: null, name: 'Direct scan' };
+      }
+
+      let update;
+      try {
+        update = computeActionUpdate(asset, action, { method, user, now });
+      } catch (error) {
+        this.db.run(
+          "UPDATE scan_events SET status = 'UNFINISHED', asset_id = ?, user_code = ?, user_name = ?, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+          [assetId, user.user_code || null, user.name || null, error.message, now, now, scan.id]
+        );
+        return { error };
+      }
+
+      this.db.run(`
+        UPDATE assets SET status = ?, checked_out_by = ?, checked_out_at = ?,
+          last_verified_at = ?, last_verified_by = ?, last_verified_method = ?, updated_at = ?
+        WHERE id = ?
+      `, [
+        update.patch.status ?? asset.status,
+        update.patch.checked_out_by !== undefined ? update.patch.checked_out_by : (asset.checked_out_by ?? null),
+        update.patch.checked_out_at !== undefined ? update.patch.checked_out_at : (asset.checked_out_at ?? null),
+        update.patch.last_verified_at,
+        update.patch.last_verified_by,
+        update.patch.last_verified_method,
+        now,
+        assetId
+      ]);
+
+      this.db.run(`
+        UPDATE scan_events SET status = 'COMPLETED', asset_id = ?, user_code = ?, user_name = ?,
+          failure_reason = NULL, details = ?, updated_at = ?, completed_at = ? WHERE id = ?
+      `, [
+        assetId, user.user_code || null, user.name || null,
+        JSON.stringify({ ...(scan.details || {}), ...details, status_before: asset.status, status_after: update.patch.status ?? asset.status }),
+        now, now, scan.id
+      ]);
+
+      const updatedAsset = this.getAsset(assetId);
+      const audit = this.insertAudit({
+        action: update.auditAction,
+        asset: updatedAsset,
+        user,
+        method,
+        details: {
+          status_before: asset.status,
+          status_after: updatedAsset.status,
+          scanned_identifier: identifier || null,
+          auto_verified: Boolean(autoVerify),
+          ...details
+        },
+        scanId: scan.id
+      });
+
+      return {
+        asset: updatedAsset,
+        user: user.id ? user : null,
+        scan: this.getScan(scan.id),
+        audit
+      };
+    });
+
+    this.schedulePersist();
+    if (result?.error) throw result.error;
+    return result;
+  }
+
+  getDashboardStats() {
+    const assets = this.listAssets();
+    const now = new Date();
+    const scanRows = this.db.all('SELECT status, COUNT(*) AS count FROM scan_events GROUP BY status');
+    const scans = Object.fromEntries(scanRows.map((row) => [row.status, row.count]));
+    const users = this.db.get('SELECT COUNT(*) AS count FROM authorized_users WHERE active = 1')?.count || 0;
+    return {
+      total: assets.length,
+      available: assets.filter((a) => a.status === 'AVAILABLE').length,
+      signedOut: assets.filter((a) => a.status === 'SIGNED_OUT').length,
+      maintenance: assets.filter((a) => a.status === 'MAINTENANCE').length,
+      retired: assets.filter((a) => a.status === 'RETIRED').length,
+      verifiedToday: assets.filter((a) => verifiedTodayFn(a, now)).length,
+      pendingScans: scans.PENDING || 0,
+      unfinishedScans: scans.UNFINISHED || 0,
+      unauthorizedAttempts: scans.UNAUTHORIZED_ATTEMPT || 0,
+      mismatches: scans.MISMATCH || 0,
+      completedScans: scans.COMPLETED || 0,
+      activeUsers: users
+    };
+  }
+
+  getStorageStats() {
+    const pageCount = Number(this.db.get('PRAGMA page_count')?.page_count ?? this.db.get('PRAGMA page_count')?.pageCount ?? 0);
+    const pageSize = Number(this.db.get('PRAGMA page_size')?.page_size ?? this.db.get('PRAGMA page_size')?.pageSize ?? 0);
+    const freePages = Number(this.db.get('PRAGMA freelist_count')?.freelist_count ?? this.db.get('PRAGMA freelist_count')?.freelistCount ?? 0);
+    const totalBytes = Number(this.db.get('PRAGMA page_count')?.page_count ?? 0) * pageSize || this.db.exportBytes().length;
+    const photoBytes = Number(this.db.get('SELECT COALESCE(SUM(LENGTH(photo_blob)), 0) AS bytes FROM assets')?.bytes || 0);
+    const scanRows = Number(this.db.get('SELECT COUNT(*) AS count FROM scan_events')?.count || 0);
+    const auditRows = Number(this.db.get('SELECT COUNT(*) AS count FROM audit_logs')?.count || 0);
+    const logBytes = Number(this.db.get("SELECT COALESCE(SUM(LENGTH(COALESCE(details,'')) + LENGTH(COALESCE(identifier,'')) + LENGTH(COALESCE(failure_reason,''))), 0) AS bytes FROM scan_events")?.bytes || 0)
+      + Number(this.db.get("SELECT COALESCE(SUM(LENGTH(COALESCE(details,'')) + LENGTH(COALESCE(asset_snapshot,''))), 0) AS bytes FROM audit_logs")?.bytes || 0);
+    const assetCount = Number(this.db.get('SELECT COUNT(*) AS count FROM assets')?.count || 0);
+    return {
+      totalBytes,
+      usedBytes: Math.max(0, totalBytes - freePages * pageSize),
+      freeBytes: Math.max(0, freePages * pageSize),
+      photoBytes,
+      logBytes,
+      photoCount: Number(this.db.get('SELECT COUNT(*) AS count FROM assets WHERE photo_blob IS NOT NULL')?.count || 0),
+      scanCount: scanRows,
+      auditCount: auditRows,
+      assetCount,
+      pageCount,
+      pageSize
+    };
+  }
+
+  async exportDatabase() {
+    await this.persistNow();
+    return this.db.exportBytes();
+  }
+
+  async restoreDatabase(bytes) {
+    const check = validateSqliteBytes(bytes);
+    if (!check.valid) throw new StoreError(check.error, 'INVALID_DATABASE', 422);
+    const SQL = await initSqlEngine();
+    let candidate;
+    let probe;
+    try {
+      probe = new SQL.Database(bytes);
+      const result = probe.exec("SELECT name FROM sqlite_master WHERE type = 'table'");
+      const names = new Set((result[0]?.values || []).map((row) => row[0]));
+      const required = ['assets', 'authorized_users', 'settings', 'scan_events', 'audit_logs'];
+      for (const table of required) {
+        if (!names.has(table)) throw new Error(`Missing required table "${table}".`);
+      }
+      probe.close();
+      candidate = new SqlDatabase(SQL, bytes);
+    } catch (error) {
+      try { probe?.close(); } catch { /* ignore */ }
+      throw new StoreError(`This SQLite file is not a compatible TagVouch database: ${error.message}`, 'INVALID_DATABASE', 422);
+    }
+    this.db.close();
+    this.db = candidate;
+    this.reloadSettings();
+    await this.expireStaleScans();
+    await this.persistNow();
+    return { ok: true, version: SCHEMA_VERSION };
+  }
+
+  async restoreFromFile(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return this.restoreDatabase(bytes);
+  }
+
+  async createLogArchive(beforeIso) {
+    const scans = this.db.all('SELECT * FROM scan_events WHERE created_at < ? ORDER BY created_at ASC', [beforeIso]).map(mapScanRow);
+    const audits = this.db.all('SELECT * FROM audit_logs WHERE created_at < ? ORDER BY created_at ASC', [beforeIso]).map(mapAuditRow);
+    return { scans, audits, beforeIso };
+  }
+
+  async clearLogsBefore(beforeIso) {
+    const result = this.db.transaction(() => {
+      const scans = this.db.run('DELETE FROM scan_events WHERE created_at < ?', [beforeIso]);
+      const audits = this.db.run('DELETE FROM audit_logs WHERE created_at < ?', [beforeIso]);
+      this.insertAudit({
+        action: 'LOG_CLEARED', asset: null, user: null, method: 'MANUAL',
+        details: { retention_before: beforeIso, deleted_scans: scans.changes, deleted_audit_logs: audits.changes }
+      });
+      return { deletedScans: scans.changes || 0, deletedAudits: audits.changes || 0 };
+    });
+    this.schedulePersist();
+    return result;
+  }
+
+  async vacuum() {
+    this.db.exec('VACUUM;');
+    await this.persistNow();
+    return true;
+  }
+
+  exportAssets(format = 'csv') {
+    const assets = this.listAssets();
+    if (format === 'json') return assetsToJson(assets);
+    return assetsToCsv(assets);
+  }
+
+  async importAssets(assetsInput, { mode = 'skip' } = {}) {
+    const list = Array.isArray(assetsInput) ? assetsInput : [];
+    const result = this.db.transaction(() => {
+      let imported = 0;
+      let updated = 0;
+      let skipped = 0;
+      for (const input of list) {
+        const candidate = normalizeAssetInput(input);
+        const existing = this.db.get('SELECT id FROM assets WHERE serial_number = ? COLLATE NOCASE', [candidate.serial_number]);
+        if (existing) {
+          if (mode === 'replace') {
+            const current = this.getAssetInternal(existing.id);
+            const merged = normalizeAssetInput(candidate, current);
+            this.db.run(`
+              UPDATE assets SET serial_number = ?, nfc_uid = ?, brand = ?, model = ?, category = ?, location = ?,
+                status = ?, checked_out_by = ?, checked_out_at = ?, purchase_date = ?, description = ?,
+                custom_fields = ?, updated_at = ? WHERE id = ?
+            `, [
+              merged.serial_number, merged.nfc_uid, merged.brand, merged.model, merged.category, merged.location,
+              merged.status, merged.checked_out_by, merged.checked_out_at, merged.purchase_date, merged.description,
+              JSON.stringify(merged.custom_fields), nowIso(), existing.id
+            ]);
+            updated += 1;
+          } else {
+            skipped += 1;
+          }
+          continue;
+        }
+        const now = nowIso();
+        this.db.run(`
+          INSERT INTO assets (
+            id, serial_number, nfc_uid, brand, model, category, location, status,
+            checked_out_by, checked_out_at,
+            purchase_date, description, custom_fields, photo_blob, photo_mime,
+            last_verified_at, last_verified_by, last_verified_method, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)
+        `, [
+          newId('asset'), candidate.serial_number, candidate.nfc_uid, candidate.brand, candidate.model,
+          candidate.category, candidate.location, candidate.status,
+          candidate.checked_out_by, candidate.checked_out_at, candidate.purchase_date,
+          candidate.description, JSON.stringify(candidate.custom_fields), now, now
+        ]);
+        imported += 1;
+      }
+      this.insertAudit({
+        action: 'IMPORTED', asset: null, user: null, method: 'MANUAL',
+        details: { imported, updated, skipped, mode }
+      });
+      return { imported, updated, skipped, total: list.length };
+    });
+    this.schedulePersist();
+    return result;
+  }
+
+  async dispose() {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    try { await this.persistChain; } catch { /* ignore */ }
+    if (this.db) this.db.close();
+  }
+}

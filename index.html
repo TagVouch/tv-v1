@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="TagVouch">
+  <meta name="description" content="TagVouch — scan, verify, and track physical inventory with NFC, barcode, and keyboard-wedge readers.">
+  <title>TagVouch Inventory</title>
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('tagvouch.theme');
+        var theme = stored === 'dark' || stored === 'light'
+          ? stored
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', theme === 'dark' ? '#0b1220' : '#4f46e5');
+      } catch (e) { /* localStorage or matchMedia unavailable */ }
+    })();
+  </script>
+  <link rel="icon" href="assets/icons/favicon.ico" sizes="any">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%20%3Cdefs%3E%20%3ClinearGradient%20id%3D%22tvBg%22%20x1%3D%226%22%20y1%3D%223%22%20x2%3D%2258%22%20y2%3D%2263%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%20%3Cstop%20offset%3D%220%22%20stop-color%3D%22%232b3c60%22%2F%3E%20%3Cstop%20offset%3D%220.5%22%20stop-color%3D%22%2319233a%22%2F%3E%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230d111c%22%2F%3E%20%3C%2FlinearGradient%3E%20%3CradialGradient%20id%3D%22tvGlow%22%20cx%3D%220%22%20cy%3D%220%22%20r%3D%221%22%20gradientUnits%3D%22userSpaceOnUse%22%20gradientTransform%3D%22translate(22%2016)%20rotate(50)%20scale(46%2036)%22%3E%20%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2360a5fa%22%20stop-opacity%3D%220.3%22%2F%3E%20%3Cstop%20offset%3D%220.65%22%20stop-color%3D%22%236366f1%22%20stop-opacity%3D%220.08%22%2F%3E%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%236366f1%22%20stop-opacity%3D%220%22%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22tvTag%22%20x1%3D%2224%22%20y1%3D%2214%22%20x2%3D%2249%22%20y2%3D%2255%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%20%3Cstop%20offset%3D%220%22%20stop-color%3D%22%237dd3fc%22%2F%3E%20%3Cstop%20offset%3D%220.38%22%20stop-color%3D%22%2360a5fa%22%2F%3E%20%3Cstop%20offset%3D%220.78%22%20stop-color%3D%22%234f7df3%22%2F%3E%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234f46e5%22%2F%3E%20%3C%2FlinearGradient%3E%20%3ClinearGradient%20id%3D%22tvEdge%22%20x1%3D%2222%22%20y1%3D%2214%22%20x2%3D%2246%22%20y2%3D%2250%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%20%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ffffff%22%20stop-opacity%3D%220.55%22%2F%3E%20%3Cstop%20offset%3D%220.5%22%20stop-color%3D%22%23ffffff%22%20stop-opacity%3D%220.12%22%2F%3E%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23ffffff%22%20stop-opacity%3D%220%22%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2215%22%20fill%3D%22url(%23tvBg)%22%2F%3E%20%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2215%22%20fill%3D%22url(%23tvGlow)%22%2F%3E%20%3Cg%20transform%3D%22translate(-2.4%20-2.4)%22%3E%20%3Cg%3E%20%3Cg%20transform%3D%22translate(3%203)%20rotate(45%2032%2032)%22%3E%20%3Cpath%20d%3D%22M17.5%2019.5H40.5C42.1%2019.5%2043.6%2020.1%2044.8%2021.2L52.4%2028.5C54.5%2030.5%2054.5%2033.5%2052.4%2035.5L44.8%2042.8C43.6%2043.9%2042.1%2044.5%2040.5%2044.5H17.5C14.5%2044.5%2012%2042%2012%2039V25C12%2022%2014.5%2019.5%2017.5%2019.5Z%22%20fill%3D%22url(%23tvTag)%22%2F%3E%20%3C%2Fg%3E%20%3C%2Fg%3E%20%3Cg%20transform%3D%22translate(3%203)%20rotate(45%2032%2032)%22%3E%20%3Cpath%20d%3D%22M17.5%2019.5H40.5C42.1%2019.5%2043.6%2020.1%2044.8%2021.2L52.4%2028.5C54.5%2030.5%2054.5%2033.5%2052.4%2035.5L44.8%2042.8C43.6%2043.9%2042.1%2044.5%2040.5%2044.5H17.5C14.5%2044.5%2012%2042%2012%2039V25C12%2022%2014.5%2019.5%2017.5%2019.5Z%22%20fill%3D%22none%22%20stroke%3D%22url(%23tvEdge)%22%20stroke-width%3D%221.2%22%20stroke-linejoin%3D%22round%22%2F%3E%20%3C%2Fg%3E%20%3Ccircle%20cx%3D%2227.95%22%20cy%3D%2227.95%22%20r%3D%223.15%22%20fill%3D%22%230d111c%22%2F%3E%20%3Ccircle%20cx%3D%2227.95%22%20cy%3D%2227.95%22%20r%3D%223.15%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-opacity%3D%220.22%22%20stroke-width%3D%220.9%22%2F%3E%20%3Cpath%20d%3D%22M29.1%2035.3L33.5%2039.7L41.4%2031%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%225.1%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%20%3C%2Fg%3E%20%3C%2Fsvg%3E">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png" sizes="180x180">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="assets/css/app.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="tv-logo-bg" x1="6" y1="3" x2="58" y2="63" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#2b3c60"/><stop offset="0.5" stop-color="#19233a"/><stop offset="1" stop-color="#0d111c"/>
+      </linearGradient>
+      <radialGradient id="tv-logo-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(22 16) rotate(50) scale(46 36)">
+        <stop offset="0" stop-color="#60a5fa" stop-opacity="0.3"/><stop offset="0.65" stop-color="#6366f1" stop-opacity="0.08"/><stop offset="1" stop-color="#6366f1" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="tv-logo-tag" x1="24" y1="14" x2="49" y2="55" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#7dd3fc"/><stop offset="0.38" stop-color="#60a5fa"/><stop offset="0.78" stop-color="#4f7df3"/><stop offset="1" stop-color="#4f46e5"/>
+      </linearGradient>
+      <linearGradient id="tv-logo-edge" x1="22" y1="14" x2="46" y2="50" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.12"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+      </linearGradient>
+      <filter id="tv-logo-shadow" x="-40%" y="-40%" width="180%" height="180%">
+        <feDropShadow dx="0" dy="2.6" stdDeviation="2.4" flood-color="#040711" flood-opacity="0.55"/>
+      </filter>
+    </defs>
+    <symbol id="tv-logo" viewBox="0 0 64 64">
+      <rect width="64" height="64" rx="16" fill="url(#tv-logo-bg)"/>
+      <rect width="64" height="64" rx="16" fill="url(#tv-logo-glow)"/>
+      <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+      <g transform="translate(-2.4 -2.4)">
+        <g filter="url(#tv-logo-shadow)">
+          <g transform="translate(3 3) rotate(45 32 32)">
+            <path d="M17.5 19.5H40.5C42.1 19.5 43.6 20.1 44.8 21.2L52.4 28.5C54.5 30.5 54.5 33.5 52.4 35.5L44.8 42.8C43.6 43.9 42.1 44.5 40.5 44.5H17.5C14.5 44.5 12 42 12 39V25C12 22 14.5 19.5 17.5 19.5Z" fill="url(#tv-logo-tag)"/>
+          </g>
+        </g>
+        <g transform="translate(3 3) rotate(45 32 32)">
+          <path d="M17.5 19.5H40.5C42.1 19.5 43.6 20.1 44.8 21.2L52.4 28.5C54.5 30.5 54.5 33.5 52.4 35.5L44.8 42.8C43.6 43.9 42.1 44.5 40.5 44.5H17.5C14.5 44.5 12 42 12 39V25C12 22 14.5 19.5 17.5 19.5Z" fill="none" stroke="url(#tv-logo-edge)" stroke-width="1.2" stroke-linejoin="round"/>
+        </g>
+        <circle cx="27.95" cy="27.95" r="3.15" fill="#0d111c"/>
+        <circle cx="27.95" cy="27.95" r="3.15" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.9"/>
+        <path d="M29.1 35.3L33.5 39.7L41.4 31" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </symbol>
+  </svg>
+
+  <div id="app">
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;color:var(--color-text-secondary)">
+      <svg width="56" height="56"><use href="#tv-logo"></use></svg>
+      <div style="font-weight:600">Loading TagVouch…</div>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script src="assets/vendor/sql.js/sql-wasm.js"></script>
+  <script src="assets/vendor/html5-qrcode/html5-qrcode.min.js"></script>
+  <script type="module" src="assets/js/main.js"></script>
+</body>
+</html>
