@@ -8,7 +8,7 @@ import {
 } from './core/store.js';
 import { buildTagPayload, parseTagPayload } from './core/payload.js';
 import { evaluateCapacity, NDEF_CAPACITIES } from './core/ndef.js';
-import { isNfcSupported, NfcScanner, parseNfcEvent, writeNfcTag, friendlyNfcError } from './core/nfc.js';
+import { isNfcSupported, NfcScanner, parseNfcEvent, inspectNfcEvent, writeNfcTag, friendlyNfcError } from './core/nfc.js';
 import { isCameraScanSupported, BarcodeScanner, friendlyCameraError } from './core/barcode.js';
 import { WedgeListener } from './core/wedge.js';
 import { processPhotoFile } from './core/photo.js';
@@ -47,6 +47,7 @@ const state = {
   activeScanner: null,
   installPrompt: null,
   bootError: null,
+  debugTag: null,
   writer: { format: 'json', capacity: 'NTAG213' },
   lastStationResult: null,
   duplicateInfo: new Map(),
@@ -648,7 +649,7 @@ function renderScanStationView() {
           <div class="station-result-icon">${icon('check', 20)}</div>
           <div class="grow">
             <div class="station-result-title">${esc(actionLabel(last.action))} complete — <span class="mono">${esc(last.serial)}</span></div>
-            <div class="small muted">${last.name ? `Authorized by ${esc(last.name)}` : 'Completed'}${last.at ? ` · ${esc(formatDateTime(last.at))}` : ''}</div>
+            <div class="small muted">${last.name ? `Authorized by ${esc(last.name)}` : 'Completed'}${last.at ? ` · ${esc(formatDateTime(last.at))}` : ''}${last.uid ? ` · NFC UID <span class="mono">${esc(last.uid)}</span>` : ''}</div>
           </div>
           <button type="button" class="btn btn-primary" data-action="open-scanner">${icon('scan', 15)} Scan Next Item</button>
         </div>
@@ -770,6 +771,7 @@ function renderCatalogResultsHtml() {
           <div class="asset-row-main">
             <div class="asset-row-title"><strong>${esc(assetDisplayName(asset))}</strong> ${statusBadge(asset.status)} ${checkedOutByHtml(asset)} ${duplicateBadgesHtml(asset)} ${verifiedBadgeHtml(asset)}</div>
             <div class="asset-row-sub"><span class="mono">${esc(asset.serial_number)}</span>${asset.category ? ` · ${esc(asset.category)}` : ''}${asset.location ? ` · ${esc(asset.location)}` : ''}${asset.brand || asset.model ? ` · ${esc([asset.brand, asset.model].filter(Boolean).join(' '))}` : ''}</div>
+              <div class="asset-row-sub"><span class="muted">NFC UID</span> <span class="mono">${esc(asset.nfc_uid || 'Not associated')}</span></div>
           </div>
           <div class="asset-row-actions">
             <div class="asset-card-actions">${assetQuickActionsHtml(asset, isAdmin)}</div>
@@ -789,6 +791,7 @@ function renderCatalogResultsHtml() {
             <span class="badge badge-muted mono">${esc(asset.serial_number)}</span>
             <span>${icon('tag', 13)} ${esc(asset.location || 'Unassigned')}</span>
           </div>
+          <div class="small muted mt-1">NFC UID <span class="mono">${esc(asset.nfc_uid || 'Not associated')}</span></div>
         </div>
         <div class="flex items-center gap-2 wrap">${verifiedBadgeHtml(asset)} ${duplicateBadgesHtml(asset)}</div>
         <div class="asset-meta">
@@ -1001,11 +1004,11 @@ function mountScanner(container, { onResult, allowedTabs = ['nfc', 'camera', 'we
       try {
         nfcStart.disabled = true;
         if (st) st.textContent = 'Hold an NFC tag near the back of your phone…';
-        await nfc.start((reading) => {
+        await nfc.start((reading, rawEvent) => {
           const parsed = parseNfcEvent(reading);
           const raw = parsed.payloadText || parsed.uid;
           if (st) st.textContent = `Read NFC ${parsed.uid ? `UID ${parsed.uid}` : 'tag'}`;
-          emit({ raw, method: 'NFC', uid: parsed.uid, payloadText: parsed.payloadText });
+          emit({ raw, method: 'NFC', uid: parsed.uid, payloadText: parsed.payloadText, rawEvent });
         }, (error) => {
           if (st) st.textContent = friendlyNfcError(error);
           nfcStart.disabled = false;
@@ -1095,6 +1098,114 @@ function mountScanner(container, { onResult, allowedTabs = ['nfc', 'camera', 'we
 
 function scanCandidates(parsed, res) {
   return [...new Set([parsed?.serial, res?.uid, res?.raw].map((v) => String(v || '').trim()).filter(Boolean))];
+}
+
+function openAdminRfidDebug() {
+  let debugScanner = null;
+  if (!isNfcSupported()) {
+    toast('Web NFC is not supported in this browser. RFID/NFC debugging requires Chrome on Android over HTTPS or localhost.', 'error', 7000);
+  }
+  const modal = openModal({
+    title: 'RFID / NFC Expert Debug',
+    size: 'lg',
+    body: `
+      <div class="scan-banner info"><span>Holding the tag here captures only metadata exposed by the browser. Low-level hardware fields such as ATQA/SAK are not available in standard Web NFC.</span></div>
+      ${isNfcSupported()
+        ? ''
+        : '<div class="scan-banner warning"><span>Web NFC is unavailable here. Use Chrome on Android over HTTPS or localhost. NFC hardware UID capture does not work in Safari, Firefox, desktop Chrome, or this embedded preview.</span></div>'}
+      <div id="admin-rfid-debug-scanner"></div>
+      <div id="admin-rfid-debug-result" class="mt-3"></div>
+    `,
+    onClose: () => {
+      try { debugScanner?.cleanup(); } catch { /* ignore */ }
+      if (activeModalCleanup) cleanupActiveScanner();
+    }
+  });
+  const holder = qs('#admin-rfid-debug-scanner', modal.body);
+  debugScanner = mountScanner(holder, {
+    allowedTabs: ['nfc'],
+    initialTab: 'nfc',
+    onResult: async (res) => {
+      const parsed = parseTagPayload(res.payloadText || res.raw);
+      const inspection = inspectNfcEvent(res.rawEvent || {
+        serialNumber: res.uid || '',
+        message: { records: res.payloadText ? [{ recordType: 'text', data: res.payloadText }] : [] }
+      }, parsed);
+      const associations = [];
+      const seenAssetIds = new Set();
+      const candidates = [
+        ['Hardware UID', res.uid],
+        ['Payload serial', parsed.serial],
+        ['Raw identifier', res.raw]
+      ];
+      for (const [matchType, value] of candidates) {
+        if (!value) continue;
+        for (const asset of state.assets) {
+          if (seenAssetIds.has(asset.id) || !matchesIdentifier(asset, value)) continue;
+          seenAssetIds.add(asset.id);
+          associations.push({ matchType, value: String(value).trim(), asset });
+        }
+        const located = await state.store.findAssetByIdentifier(value);
+        if (located && !seenAssetIds.has(located.id)) {
+          seenAssetIds.add(located.id);
+          associations.push({ matchType, value: String(value).trim(), asset: located });
+        }
+      }
+      state.debugTag = { inspection, parsed, res: {
+        raw: res.raw || '',
+        method: res.method || '',
+        uid: res.uid || '',
+        payloadText: res.payloadText || ''
+      }, associations };
+      const result = qs('#admin-rfid-debug-result', modal.body);
+      if (result) {
+        result.innerHTML = `
+          ${renderAdminRfidDebugResult(state.debugTag)}
+          <div class="detail-actions mt-3">
+            <button type="button" class="btn btn-secondary" data-action="admin-rfid-copy">${icon('copy', 14)} Copy Raw JSON</button>
+            <button type="button" class="btn btn-primary" data-action="close-modal">Close</button>
+          </div>
+        `;
+      }
+      holder.innerHTML = '';
+      await renderApp();
+      if (modal.body?.isConnected) {
+        const nextResult = qs('#admin-rfid-debug-result', modal.body);
+        if (nextResult) nextResult.innerHTML = renderAdminRfidDebugResult(state.debugTag);
+      }
+    }
+  });
+}
+
+function renderAdminRfidDebugResult(debugTag) {
+  const inspection = debugTag.inspection;
+  return `
+    <dl class="kv-list">
+      <dt>Raw serial number</dt><dd class="mono">${esc(inspection.raw.serialNumber || 'Not exposed')}</dd>
+      <dt>Normalized UID</dt><dd class="mono">${esc(inspection.browserApi.uidNormalized || '—')}</dd>
+      <dt>Payload text</dt><dd class="mono">${esc(inspection.browserApi.payloadText || '—')}</dd>
+      <dt>NDEF record count</dt><dd>${inspection.browserApi.ndefRecordCount}</dd>
+      <dt>Tag empty</dt><dd>${inspection.hardwareMetadata.tagEmpty ? 'Yes' : 'No / unknown'}</dd>
+      <dt>ATQA</dt><dd class="muted">Not exposed by Web NFC</dd>
+      <dt>SAK</dt><dd class="muted">Not exposed by Web NFC</dd>
+      <dt>Tag type</dt><dd class="muted">Not exposed by Web NFC</dd>
+      <dt>Data format</dt><dd>${esc(inspection.hardwareMetadata.dataFormat)}</dd>
+      <dt>Payload bytes in records</dt><dd>${inspection.hardwareMetadata.sizeBytes}</dd>
+      <dt>Writable</dt><dd class="muted">Not exposed by Web NFC</dd>
+      <dt>Can be locked</dt><dd class="muted">Not exposed by Web NFC</dd>
+    </dl>
+    ${debugTag.associations.length ? `
+      <div class="mt-3"><strong>Associations</strong>
+        ${debugTag.associations.map((association) => `<div class="small mt-1"><span class="badge badge-primary">${esc(association.matchType)}</span> <span class="mono">${esc(association.value)}</span> → <strong>${esc(assetDisplayName(association.asset))}</strong> <span class="mono">(${esc(association.asset.serial_number)})</span></div>`).join('')}
+      </div>
+    ` : '<div class="scan-banner warning mt-3"><span>No TagVouch asset is associated with this UID or payload.</span></div>'}
+    <details class="panel mt-3">
+      <summary class="panel-head" style="cursor:pointer"><span class="panel-title">Raw data as scanned — expert view</span></summary>
+      <div class="panel-body">
+        <pre class="mono" style="max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(JSON.stringify(debugTag.inspection, null, 2))}</pre>
+      </div>
+    </details>
+  `;
 }
 
 async function locateAssetForScan(parsed, res) {
@@ -1405,6 +1516,7 @@ async function confirmUserFlow() {
     const stationSummary = {
       action: flow.action,
       serial: flow.asset.serial_number,
+      uid: flow.asset.nfc_uid || '',
       name: flow.user?.name || '',
       at: nowIso()
     };
@@ -1476,10 +1588,10 @@ async function openAssetForm({ assetId = null, draft = null, onSaved = null } = 
           <input class="form-input" id="asset-serial" name="serial_number" value="${esc(base.serial_number || '')}" required autocomplete="off">
         </div>
         <div class="form-group">
-          <label class="form-label" for="asset-nfc">NFC UID</label>
+          <label class="form-label" for="asset-nfc">Associated NFC UID ${infoTip('Hardware UID captured from the tag. Read-only here; use Scan to associate or replace it explicitly.')}</label>
           <div class="input-group">
-            <input class="form-input mono" id="asset-nfc" name="nfc_uid" value="${esc(base.nfc_uid || '')}" placeholder="04a1b2c3d4e580" autocomplete="off">
-            <button type="button" class="btn btn-secondary" data-action="asset-scan-uid" title="Scan NFC or RFID tag to capture its UID">${icon('scan', 15)} Scan</button>
+            <input class="form-input mono" id="asset-nfc" name="nfc_uid" value="${esc(base.nfc_uid || '')}" placeholder="Not associated" autocomplete="off" readonly>
+            <button type="button" class="btn btn-secondary" data-action="asset-scan-uid" title="Scan NFC or RFID tag to capture its UID">${icon('scan', 15)} ${base.nfc_uid ? 'Recapture' : 'Capture'}</button>
           </div>
         </div>
       </div>
@@ -1840,14 +1952,54 @@ async function renderAdminView() {
 async function renderAdminActivity() {
   const logs = await renderAdminLogs();
   const database = await renderAdminDatabase();
-  return `<div class="stack">${logs}${database}</div>`;
+  const debug = renderAdminRfidDebug();
+  return `<div class="stack">${debug}${logs}${database}</div>`;
+}
+
+function renderAdminRfidDebug() {
+  const latest = state.debugTag;
+  return `
+    <details class="collapsible-panel" open>
+      <summary class="section-head"><h2>RFID / NFC Expert Debug ${infoTip('Shows raw browser NFC scan data and TagVouch associations. Standard Web NFC data is limited; low-level fields such as ATQA/SAK may be unavailable.')}</h2></summary>
+      <div class="panel" style="margin:12px">
+      <div class="panel-body">
+        ${latest ? `
+          <dl class="kv-list mb-3">
+            <dt>Hardware UID</dt><dd class="mono">${esc(latest.inspection.browserApi.uidRaw || '—')}</dd>
+            <dt>Normalized UID</dt><dd class="mono">${esc(latest.inspection.browserApi.uidNormalized || '—')}</dd>
+            <dt>NDEF records</dt><dd>${latest.inspection.browserApi.ndefRecordCount}</dd>
+            <dt>Payload text</dt><dd class="mono">${esc(latest.inspection.browserApi.payloadText || '—')}</dd>
+            <dt>Tag empty</dt><dd>${latest.inspection.hardwareMetadata.tagEmpty ? 'Yes' : 'No / unknown'}</dd>
+          </dl>
+          ${latest.associations.length ? `
+            <div class="mb-3">
+              <strong>Associations</strong>
+              ${latest.associations.map((association) => `<div class="small mt-1"><span class="badge badge-primary">${esc(association.matchType)}</span> <span class="mono">${esc(association.value)}</span> → <strong>${esc(assetDisplayName(association.asset))}</strong> <span class="mono">(${esc(association.asset.serial_number)})</span></div>`).join('')}
+            </div>
+          ` : '<div class="scan-banner warning mb-3"><span>No TagVouch asset is associated with this UID or payload.</span></div>'}
+          <details class="panel mb-3">
+            <summary class="panel-head" style="cursor:pointer"><span class="panel-title">Raw data as scanned — expert view</span></summary>
+            <div class="panel-body">
+              <pre class="mono" style="max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(JSON.stringify(latest.inspection, null, 2))}</pre>
+            </div>
+          </details>
+        ` : '<div class="muted mb-3">No RFID/NFC scan captured yet.</div>'}
+        <div class="detail-actions">
+          <button type="button" class="btn btn-primary" data-action="admin-rfid-debug">${icon('nfc', 15)} ${latest ? 'Scan Another Tag' : 'Scan RFID / NFC Tag'}</button>
+          ${latest ? `<button type="button" class="btn btn-secondary" data-action="admin-rfid-copy">${icon('copy', 14)} Copy Raw JSON</button>` : ''}
+        </div>
+      </div>
+      </div>
+    </details>
+  `;
 }
 
 async function renderAdminProvision() {
   const templates = await state.store.listTemplates();
   const first = state.assets.length ? incrementSerial(state.assets[0].serial_number) : 'TV-0001';
   return `
-    <div class="section-head"><h2>Batch Provisioning ${infoTip('Create a range of new assets from one template and serial sequence. Serial range, Brand, Model, Category, Location, and Description are required so provisioned items are searchable.')}</h2></div>
+    <details class="collapsible-panel" open>
+      <summary class="section-head"><h2>Batch Provisioning ${infoTip('Create a range of new assets from one template and serial sequence. Serial range, Brand, Model, Category, Location, and Description are required so provisioned items are searchable.')}</h2></summary>
     <div class="panel">
       <div class="panel-body">
         <form id="provision-form" data-form="provision-form">
@@ -1882,6 +2034,7 @@ async function renderAdminProvision() {
         </form>
       </div>
     </div>
+    </details>
   `;
 }
 
@@ -1958,7 +2111,8 @@ async function renderAdminWriter() {
   const templates = await state.store.listTemplates();
   const selected = state.assets.slice().sort((a, b) => a.serial_number.localeCompare(b.serial_number));
   return `
-    <div class="section-head"><h2>Pro NFC Tag Writer ${infoTip('Write compact JSON or pipe-delimited payloads directly to NFC tags.')}</h2></div>
+    <details class="collapsible-panel" open>
+      <summary class="section-head"><h2>Pro NFC Tag Writer ${infoTip('Write compact JSON or pipe-delimited payloads directly to NFC tags.')}</h2></summary>
     <div class="detail-grid">
       <div class="panel">
         <div class="panel-head"><span class="panel-title">Tag Payload</span><button type="button" class="btn btn-ghost btn-sm" data-action="writer-copy">${icon('copy', 14)} Copy Payload</button></div>
@@ -2011,6 +2165,7 @@ async function renderAdminWriter() {
         </div>
       </div>
     </div>
+    </details>
   `;
 }
 
@@ -2040,13 +2195,15 @@ async function performNfcWrite({ readOnly }) {
 
 function renderAdminUsers() {
   return `
-    <div class="section-head">
+    <details class="collapsible-panel" open>
+      <summary class="section-head">
       <h2>Authorized Users ${infoTip("Every check in, check out, and catalog verify requires one of these user codes.")}</h2>
       <button type="button" class="btn btn-primary" data-action="add-user">${icon('plus', 15)} Add User</button>
-    </div>
+      </summary>
     ${state.users.length ? `<div class="table-scroll"><table class="log-table"><thead><tr><th>Code</th><th>Name</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${state.users.map((user) => `<tr><td class="mono">${user.code_unavailable ? '<span class="badge badge-muted">Cached hash only</span>' : esc(user.user_code)}</td><td><strong>${esc(user.name)}</strong></td><td>${user.active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">Inactive</span>'}</td><td><div class="flex gap-2"><button type="button" class="btn btn-secondary btn-sm" data-action="edit-user" data-id="${esc(user.id)}">${icon('edit', 13)} Edit</button><button type="button" class="btn btn-ghost btn-sm" data-action="delete-user" data-id="${esc(user.id)}">${icon('trash', 13)} Delete</button></div></td></tr>`).join('')}
     </tbody></table></div>` : `<div class="empty-state"><div class="empty-icon">${icon('users', 24)}</div><h3>No authorized users yet</h3><p>Add a user code so staff can authorize check in, check out, and verification transactions.</p><button type="button" class="btn btn-primary" data-action="add-user">${icon('plus', 15)} Add First User</button></div>`}
+    </details>
   `;
 }
 
@@ -2055,10 +2212,11 @@ async function renderAdminLogs() {
   const audit = await state.store.listAudit({ limit: 300, action: state.logsTab === 'audit' ? state.logsFilter.action : '', search: state.logsFilter.search });
   state.logData = { scans: data, audits: audit };
   return `
-    <div class="section-head">
+    <details class="collapsible-panel" open>
+      <summary class="section-head">
       <h2>Scan &amp; Audit Logs ${infoTip("Pending scans are logged immediately; canceled, abandoned, mismatched, and unauthorized attempts stay preserved.")}</h2>
       <button type="button" class="btn btn-secondary" data-action="refresh-logs">${icon('refresh', 15)} Refresh</button>
-    </div>
+      </summary>
     <div class="catalog-toolbar">
       <div class="search-wrap"><span class="search-icon">${icon('search', 16)}</span><input class="form-input" id="logs-search" type="search" placeholder="Search identifier, user, status, action…" value="${esc(state.logsFilter.search)}"></div>
       ${state.logsTab === 'scans' ? `<select class="form-select" id="logs-status" style="width:auto;min-width:160px"><option value="">All scan statuses</option>${Object.entries(SCAN_STATUS_LABELS).map(([k, v]) => `<option value="${k}" ${state.logsFilter.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : `<select class="form-select" id="logs-action" style="width:auto;min-width:190px"><option value="">All audit actions</option>${Object.entries(ACTION_LABELS).map(([k, v]) => `<option value="${k}" ${state.logsFilter.action === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`}
@@ -2068,6 +2226,7 @@ async function renderAdminLogs() {
       <button type="button" class="${state.logsTab === 'audit' ? 'active' : ''}" data-action="logs-tab" data-tab="audit">Audit Logs (${state.logData.audits.length})</button>
     </div>
     <div id="logs-table-container">${renderLogsTableHtml()}</div>
+    </details>
   `;
 }
 
@@ -2082,7 +2241,7 @@ function renderLogsTableHtml() {
   const rows = state.logData.audits || [];
   if (!rows.length) return `<div class="empty-state"><div class="empty-icon">${icon('list', 24)}</div><h3>No audit logs</h3><p>Completed transactions, verification, mismatches, and admin changes appear here.</p></div>`;
   return `<div class="table-scroll"><table class="log-table"><thead><tr><th>Time</th><th>Action</th><th>Asset</th><th>User</th><th>Method</th><th>Details</th></tr></thead><tbody>
-    ${rows.map((row) => `<tr><td style="white-space:nowrap">${esc(formatDateTime(row.created_at))}</td><td><span class="badge ${row.action === 'VERIFIED_PRESENT' ? 'badge-verified' : row.action.includes('UNAUTHORIZED') || row.action.includes('MISMATCH') ? 'badge-danger' : 'badge-primary'}">${esc(actionLabel(row.action))}</span></td><td>${row.asset_snapshot?.serial_number ? `<span class="mono">${esc(row.asset_snapshot.serial_number)}</span><br><span class="small muted">${esc(assetDisplayName(row.asset_snapshot))}</span>` : '—'}</td><td>${esc(row.user_name || row.user_code || '—')}</td><td>${esc(methodLabel(row.method))}</td><td class="small muted" style="max-width:340px;word-break:break-word">${esc(JSON.stringify(row.details || {}))}</td></tr>`).join('')}
+    ${rows.map((row) => `<tr><td style="white-space:nowrap">${esc(formatDateTime(row.created_at))}</td><td><span class="badge ${row.action === 'VERIFIED_PRESENT' ? 'badge-verified' : row.action.includes('UNAUTHORIZED') || row.action.includes('MISMATCH') ? 'badge-danger' : 'badge-primary'}">${esc(actionLabel(row.action))}</span></td><td>${row.asset_snapshot?.serial_number ? `<span class="mono">${esc(row.asset_snapshot.serial_number)}</span><br><span class="small muted">${esc(assetDisplayName(row.asset_snapshot))}</span>${row.asset_snapshot?.nfc_uid ? `<br><span class="small muted">UID <span class="mono">${esc(row.asset_snapshot.nfc_uid)}</span></span>` : ''}` : '—'}</td><td>${esc(row.user_name || row.user_code || '—')}</td><td>${esc(methodLabel(row.method))}</td><td class="small muted" style="max-width:340px;word-break:break-word">${esc(JSON.stringify(row.details || {}))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -2115,7 +2274,9 @@ async function renderAdminDatabase() {
     ? (state.settings.secretsEnabled ? 'The server has TAGVOUCH_SECRETS_KEY set, so stored credentials are encrypted at rest.' : 'Set TAGVOUCH_SECRETS_KEY on the server environment to enable encrypted credential storage.')
     : 'Optional at-rest encryption for passwords/PINs and authorized user codes using AES-256-GCM. Only enabled when a secrets key exists. The key is stored on this device separately from the SQLite file. Without it, encrypted credentials in the database cannot be unlocked.';
   return `
-    <div class="section-head"><h2>Database &amp; Storage ${infoTip('Plain-English storage tools for backups, log cleanup, imports, and local/remote SQLite.')}</h2></div>
+    <details class="collapsible-panel" open>
+      <summary class="section-head"><h2>Database &amp; Storage ${infoTip('Plain-English storage tools for backups, log cleanup, imports, and local/remote SQLite.')}</h2></summary>
+    <div style="margin:12px">
     <div class="card-grid">
       <div class="panel">
         <div class="panel-head"><span class="panel-title">Storage Size</span><span class="badge ${isRemote ? 'badge-accent' : 'badge-primary'}">${isRemote ? 'Remote Server' : 'Local SQLite'}</span></div>
@@ -2234,6 +2395,8 @@ async function renderAdminDatabase() {
       </div>
     </div>
     ${templates.length ? `<div class="panel mt-3"><div class="panel-head"><span class="panel-title">Reusable Templates</span></div><div class="panel-body"><div class="flex gap-2 wrap">${templates.map((tpl) => `<span class="pill">${esc(tpl.name)} <span class="pill-count">${tpl.fields?.length || 0}</span><button type="button" class="btn btn-ghost btn-sm" data-action="delete-template" data-id="${esc(tpl.id)}" title="Delete template">${icon('x', 12)}</button></span>`).join('')}</div></div></div>` : ''}
+    </div>
+    </details>
   `;
 }
 
@@ -2762,6 +2925,17 @@ async function handleAction(action, target, event) {
       break;
     }
     case 'open-scanner': openScannerModal(target.dataset.scanTab || null); break;
+    case 'admin-rfid-debug': openAdminRfidDebug(); break;
+    case 'admin-rfid-copy': {
+      if (!state.debugTag) break;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(state.debugTag, null, 2));
+        toast('Raw RFID/NFC debug data copied.', 'success');
+      } catch {
+        toast('Clipboard access is unavailable.', 'error');
+      }
+      break;
+    }
     case 'open-item': await openItemDetail(id); break;
     case 'item-action': {
       const asset = state.assets.find((a) => a.id === id) || await state.store.getAsset(id);

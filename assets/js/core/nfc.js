@@ -1,3 +1,5 @@
+import { normalizeNfcUid } from './schema.js';
+
 export function isNfcSupported() {
   return typeof window !== 'undefined' && 'NDEFReader' in window;
 }
@@ -11,7 +13,14 @@ function decodeDataView(data, encoding = 'utf-8') {
 }
 
 export function parseNfcEvent(event) {
-  const uid = String(event?.serialNumber || '').trim();
+  if (event && typeof event.uid === 'string' && Object.prototype.hasOwnProperty.call(event, 'payloadText')) {
+    return {
+      uid: normalizeNfcUid(event.uid),
+      payloadText: String(event.payloadText || '').trim(),
+      records: Number(event.records || 0)
+    };
+  }
+  const uid = normalizeNfcUid(event?.serialNumber);
   const records = event?.message?.records || [];
   const texts = [];
   for (const record of records) {
@@ -29,6 +38,63 @@ export function parseNfcEvent(event) {
   }
   const payloadText = texts.filter(Boolean).join('\n').trim();
   return { uid, payloadText, records: records.length };
+}
+
+export function inspectNfcEvent(event, parsed = null) {
+  const serialNumberRaw = String(event?.serialNumber ?? '').trim();
+  const serialNumber = normalizeNfcUid(serialNumberRaw);
+  const records = event?.message?.records || [];
+  const recordData = records.map((record, index) => {
+    const data = record?.data;
+    let bytes = null;
+    if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+    else if (Array.isArray(data)) bytes = new Uint8Array(data);
+    else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    const hex = bytes ? Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('') : '';
+    let base64 = '';
+    if (bytes && typeof btoa === 'function') {
+      let binary = '';
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      base64 = btoa(binary);
+    }
+    return {
+      index,
+      recordType: String(record?.recordType ?? ''),
+      mediaType: String(record?.mediaType ?? ''),
+      id: typeof record?.id === 'string' ? record.id : '',
+      encoding: String(record?.encoding ?? ''),
+      lang: String(record?.lang ?? ''),
+      byteLength: bytes?.length || 0,
+      dataText: decodeDataView(data, record?.encoding || 'utf-8'),
+      dataHex: hex,
+      dataBase64: base64
+    };
+  });
+  return {
+    scannedAt: new Date().toISOString(),
+    browserApi: {
+      api: 'Web NFC API',
+      uidRaw: serialNumberRaw,
+      uidNormalized: serialNumber,
+      ndefRecordCount: records.length,
+      payloadText: String(parsed?.payloadText ?? '')
+    },
+    hardwareMetadata: {
+      atqa: null,
+      sak: null,
+      tagType: null,
+      technology: 'NFC / NDEF (type exposed by browser only if available)',
+      dataFormat: records.length ? 'NDEF' : 'No NDEF records',
+      sizeBytes: recordData.reduce((total, record) => total + record.byteLength, 0),
+      writable: null,
+      canBeLocked: null,
+      tagEmpty: records.length === 0
+    },
+    raw: {
+      serialNumber: serialNumberRaw,
+      message: { recordCount: records.length, records: recordData }
+    }
+  };
 }
 
 export class NfcScanner {

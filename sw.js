@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tagvouch-v19';
+const CACHE_VERSION = 'tagvouch-v21';
 const APP_SHELL = [
   './',
   './index.html',

@@ -223,6 +223,45 @@ img { max-width: 100%; }
 .panel-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-secondary); }
 .panel-body { padding: 13px; }
 .panel + .panel { margin-top: 14px; }
+.collapsible-panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-hover);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.collapsible-panel > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.collapsible-panel > summary::-webkit-details-marker { display: none; }
+.collapsible-panel > summary::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  transition: transform var(--transition-fast);
+}
+.collapsible-panel:not([open]) > summary::after { content: "▸"; }
+.collapsible-panel > summary.section-head {
+  margin: 0;
+  border: 0;
+  border-left: 4px solid var(--color-primary);
+  border-radius: 0;
+  box-shadow: none;
+}
+.collapsible-panel > .panel,
+.collapsible-panel > .detail-grid,
+.collapsible-panel > .table-scroll,
+.collapsible-panel > .catalog-toolbar,
+.collapsible-panel > .segmented,
+.collapsible-panel > #logs-table-container {
+  margin: 12px;
+}
+.collapsible-panel > .catalog-toolbar,
+.collapsible-panel > .segmented,
+.collapsible-panel > #logs-table-container { width: calc(100% - 24px); }
 
 .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
 .card-grid.mt-3 {
@@ -626,6 +665,22 @@ img { max-width: 100%; }
 .progress-steps .step-chip.done { border-color: var(--color-success); color: #065f46; background: var(--color-success-soft); }
 details.help { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); font-size: 12px; color: var(--color-text-secondary); }
 details.help summary { cursor: pointer; font-weight: 700; color: var(--color-text); }
+
+@media (min-width: 901px) {
+  .section-head {
+    margin-top: 14px;
+  }
+  .stack > .section-head:first-child,
+  .stack > .collapsible-panel:first-child {
+    margin-top: 0;
+  }
+  .collapsible-panel {
+    margin-top: 14px;
+  }
+  .collapsible-panel:first-child {
+    margin-top: 0;
+  }
+}
 
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
