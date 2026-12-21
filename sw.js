@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tagvouch-v13';
+const CACHE_VERSION = 'tagvouch-v19';
 const APP_SHELL = [
   './',
   './index.html',
@@ -32,6 +32,7 @@ const APP_SHELL = [
   './assets/js/core/store.js',
   './assets/js/core/secrets.js',
   './assets/js/core/local-store.js',
+  './assets/js/core/offline-cache.js',
   './assets/js/core/remote-store.js',
   './assets/js/core/storage-manager.js'
 ];

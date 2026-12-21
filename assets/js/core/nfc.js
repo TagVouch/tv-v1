@@ -34,29 +34,52 @@ export function parseNfcEvent(event) {
 export class NfcScanner {
   constructor() {
     this.reader = null;
+    this.controller = null;
     this.active = false;
+    this.runId = 0;
   }
 
   async start(onReading, onError) {
     if (!isNfcSupported()) throw new Error('Web NFC is not supported in this browser. Use Camera or Keyboard Wedge instead.');
-    if (this.active) await this.stop();
-    this.reader = new window.NDEFReader();
-    this.reader.onreading = (event) => {
+    if (this.active || this.reader) await this.stop();
+    const reader = new window.NDEFReader();
+    const controller = new AbortController();
+    const runId = ++this.runId;
+    this.reader = reader;
+    this.controller = controller;
+    reader.onreading = (event) => {
       try {
         onReading(parseNfcEvent(event), event);
       } catch (error) {
         onError?.(error);
       }
     };
-    this.reader.onreadingerror = () => {
+    reader.onreadingerror = () => {
       onError?.(new Error('This NFC tag could not be read. Hold it still and try again.'));
     };
-    await this.reader.scan({ signal: undefined });
-    this.active = true;
+    try {
+      await reader.scan({ signal: controller.signal });
+      if (controller.signal.aborted || runId !== this.runId) return;
+      this.active = true;
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === 'AbortError') return;
+      if (this.controller === controller) {
+        try { reader.onreading = null; reader.onreadingerror = null; } catch { /* ignore */ }
+        this.reader = null;
+        this.controller = null;
+      }
+      throw error;
+    }
   }
 
   async stop() {
     this.active = false;
+    this.runId += 1;
+    const controller = this.controller;
+    this.controller = null;
+    if (controller) {
+      try { controller.abort(); } catch { /* ignore */ }
+    }
     if (this.reader) {
       try { this.reader.onreading = null; this.reader.onreadingerror = null; } catch { /* ignore */ }
       this.reader = null;

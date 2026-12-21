@@ -256,11 +256,50 @@ function updateInstallButton() {
 function storagePillHtml() {
   if (!state.store) return '';
   const info = state.store.getState();
+  const pending = Number(info.pending || 0);
   const offline = info.sync === 'error' || info.sync === 'offline';
-  const syncLabel = info.mode === 'local'
-    ? (info.sync === 'saving' ? 'Saving…' : info.sync === 'error' ? 'Save error' : info.needsFilePermission ? 'Relink file' : info.linked ? `Linked: ${info.fileName}` : 'Saved')
-    : (offline ? 'Offline' : 'Connected');
-  return `<span class="storage-pill ${offline ? 'offline' : ''}" id="storage-pill" title="${esc(info.label)} · ${esc(syncLabel)}"><span class="dot"></span>${esc(info.mode === 'local' ? 'Local' : 'Remote')} · ${esc(syncLabel)}</span>`;
+  let syncLabel;
+  if (info.mode === 'local') {
+    syncLabel = info.sync === 'saving' ? 'Saving…' : info.sync === 'error' ? 'Save error' : info.needsFilePermission ? 'Relink file' : info.linked ? `Linked: ${info.fileName}` : 'Saved';
+  } else if (info.sync === 'syncing') {
+    syncLabel = 'Syncing…';
+  } else if (info.sync === 'offline') {
+    syncLabel = pending ? `Offline · ${pending} queued` : 'Offline · cached';
+  } else if (info.sync === 'error') {
+    syncLabel = pending ? `Sync blocked · ${pending} queued` : 'Sync issue';
+  } else {
+    syncLabel = pending ? `Connected · ${pending} queued` : 'Connected';
+  }
+  const title = [info.label, syncLabel, info.lastSyncAt ? `Last sync ${formatDateTime(info.lastSyncAt)}` : ''].filter(Boolean).join(' · ');
+  return `<span class="storage-pill ${offline ? 'offline' : ''}" id="storage-pill" title="${esc(title)}"><span class="dot"></span>${esc(info.mode === 'local' ? 'Local' : 'Remote')} · ${esc(syncLabel)}</span>`;
+}
+
+function offlineBannerHtml() {
+  if (!state.store || state.store.mode !== 'remote') return '';
+  const info = state.store.getState();
+  const pending = Number(info.pending || 0);
+  const offline = info.sync === 'offline';
+  const error = info.syncError || '';
+  if (!offline && !pending && !error) return '';
+  let bannerClass = 'info';
+  let message = '';
+  if (error) {
+    bannerClass = 'danger';
+    message = `${error}${pending ? ` ${pending} change${pending === 1 ? '' : 's'} queued.` : ''}`;
+  } else if (offline) {
+    bannerClass = 'warning';
+    message = pending
+      ? `Offline — ${pending} change${pending === 1 ? '' : 's'} queued. Scans and edits work locally and sync automatically when the server is reachable.`
+      : `Offline — showing cached inventory${info.lastSyncAt ? ` from ${formatDateTime(info.lastSyncAt)}` : ''}. Scans and edits work locally and sync automatically when the server is reachable.`;
+  } else if (pending) {
+    message = `${pending} change${pending === 1 ? '' : 's'} waiting to sync.`;
+  }
+  return `<div style="width:100%;max-width:1200px;margin:0 auto;padding:10px 16px 0"><div class="scan-banner ${bannerClass}">${icon(error ? 'warning' : 'info', 16)} <span class="grow">${esc(message)}</span><button type="button" class="btn btn-secondary btn-sm" data-action="sync-now">${icon('refresh', 14)} Sync now</button>${info.syncWarnings || error ? `<button type="button" class="btn btn-ghost btn-sm" data-action="dismiss-sync-errors">Dismiss</button>` : ''}</div></div>`;
+}
+
+function offlineBannerSlotHtml() {
+  if (!state.store || state.store.mode !== 'remote') return '';
+  return `<div id="offline-banner-slot">${offlineBannerHtml()}</div>`;
 }
 
 function applyStoreSyncState() {
@@ -268,7 +307,74 @@ function applyStoreSyncState() {
   state.store.onSyncChange = () => {
     const pill = qs('#storage-pill');
     if (pill) pill.outerHTML = storagePillHtml();
+    const slot = qs('#offline-banner-slot');
+    if (slot) slot.innerHTML = offlineBannerHtml();
   };
+}
+
+async function syncRemoteNow({ manual = false } = {}) {
+  if (!state.store || typeof state.store.syncNow !== 'function') return false;
+  let changed = false;
+  try {
+    changed = await state.store.syncNow();
+  } catch {
+    changed = false;
+  }
+  if (changed) {
+    await refreshAssets();
+    const modalOpen = Boolean(qs('#modal-root .modal-backdrop'));
+    if (!modalOpen) await renderApp();
+    else if (state.view === 'client' || (state.view === 'admin' && state.adminTab === 'catalog')) renderCatalogResultsOnly();
+  } else {
+    const pill = qs('#storage-pill');
+    if (pill) pill.outerHTML = storagePillHtml();
+    const slot = qs('#offline-banner-slot');
+    if (slot) slot.innerHTML = offlineBannerHtml();
+  }
+  const info = state.store.getState();
+  if (info.syncError && /Unlock Admin/i.test(info.syncError) && state.adminUnlocked && state.settings.adminPinSet) {
+    state.adminUnlocked = false;
+    state.store.clearAdminToken?.();
+    if (state.view === 'admin') await renderApp();
+    else toast('Admin unlock is required to sync queued admin changes. Switch to Admin View and unlock while online.', 'warning', 6000);
+  }
+  if (manual) {
+    if (info.pending) {
+      toast(`Still ${info.pending} change${info.pending === 1 ? '' : 's'} queued${info.syncError ? ` — ${info.syncError}` : '.'}`, 'warning', 5000);
+    } else if (info.sync === 'offline') {
+      toast('Still offline — changes remain saved on this device.', 'warning');
+    } else {
+      toast('Synced with server.', 'success');
+    }
+  }
+  return changed;
+}
+
+let offlineWatchersInstalled = false;
+function installOfflineWatchers() {
+  if (offlineWatchersInstalled) return;
+  offlineWatchersInstalled = true;
+  window.addEventListener('online', () => {
+    if (state.store?.mode === 'remote') syncRemoteNow().catch(() => {});
+  });
+  window.addEventListener('offline', () => {
+    if (state.store?.mode === 'remote') state.store.handleBrowserOffline?.();
+  });
+  setInterval(() => {
+    if (state.store?.mode !== 'remote' || document.hidden || typeof state.store.syncNow !== 'function') return;
+    const info = state.store.getState();
+    if (info.pending > 0 || info.sync === 'offline' || info.sync === 'error') {
+      syncRemoteNow().catch(() => {});
+    }
+  }, 30000);
+}
+
+function evictPhotoCache(assetId, keepKey = null) {
+  for (const [key, entry] of photoCache.entries()) {
+    if (entry?.assetId !== assetId || key === keepKey) continue;
+    if (entry.url) URL.revokeObjectURL(entry.url);
+    photoCache.delete(key);
+  }
 }
 
 function clearPhotoCache() {
@@ -279,7 +385,10 @@ function clearPhotoCache() {
 }
 
 async function photoUrlFor(asset) {
-  if (!asset?.has_photo) return null;
+  if (!asset?.has_photo) {
+    if (asset?.id) evictPhotoCache(asset.id);
+    return null;
+  }
   const key = `${asset.id}|${asset.updated_at || ''}|${asset.photo_mime || ''}`;
   if (photoCache.has(key)) return photoCache.get(key).url;
   try {
@@ -287,6 +396,7 @@ async function photoUrlFor(asset) {
     if (!result?.blob) return null;
     const url = URL.createObjectURL(result.blob);
     photoCache.set(key, { url, assetId: asset.id });
+    evictPhotoCache(asset.id, key);
     return url;
   } catch {
     return null;
@@ -301,8 +411,13 @@ async function hydratePhotos(root) {
     const asset = state.assets.find((a) => a.id === id) || { id, has_photo: true, updated_at: key };
     if (!node.isConnected) continue;
     const url = await photoUrlFor(asset);
-    if (url && node.isConnected) {
+    if (!node.isConnected) continue;
+    if (url) {
       node.innerHTML = `<img src="${url}" alt="${esc(assetDisplayName(asset))}">`;
+    } else {
+      node.title = 'Photo is not cached on this device yet.';
+      if (node.classList.contains('asset-photo')) node.innerHTML = assetPhotoPlaceholder(asset);
+      else node.textContent = assetInitials(asset);
     }
   }
 }
@@ -373,6 +488,83 @@ function methodLabel(method) {
   return SCAN_METHOD_LABELS[method] || method || 'Manual';
 }
 
+function infoTip(text) {
+  const value = String(text ?? '').trim();
+  if (!value) return '';
+  return `<span class="info-tip" tabindex="0" role="note" aria-label="${esc(value)}" data-tooltip="${esc(value)}">${icon('info', 13)}</span>`;
+}
+
+let tooltipEl = null;
+let tooltipTarget = null;
+
+function ensureTooltip() {
+  if (!tooltipEl) {
+    tooltipEl = document.createElement('div');
+    tooltipEl.id = 'tv-tooltip';
+    tooltipEl.className = 'tooltip-bubble';
+    tooltipEl.setAttribute('role', 'tooltip');
+    tooltipEl.hidden = true;
+    document.body.appendChild(tooltipEl);
+  }
+  return tooltipEl;
+}
+
+function showInfoTip(target) {
+  const text = target?.getAttribute('data-tooltip');
+  if (!text) return;
+  const el = ensureTooltip();
+  tooltipTarget = target;
+  el.textContent = text;
+  el.hidden = false;
+  const margin = 8;
+  const gap = 7;
+  const trigger = target.getBoundingClientRect();
+  const bubble = el.getBoundingClientRect();
+  const maxLeft = Math.max(margin, window.innerWidth - bubble.width - margin);
+  const left = Math.min(Math.max(trigger.left, margin), maxLeft);
+  let top = trigger.bottom + gap;
+  if (top + bubble.height > window.innerHeight - margin) {
+    top = Math.max(margin, trigger.top - bubble.height - gap);
+  }
+  el.style.left = `${Math.round(left)}px`;
+  el.style.top = `${Math.round(top)}px`;
+}
+
+function hideInfoTip() {
+  if (!tooltipTarget) return;
+  tooltipTarget = null;
+  if (tooltipEl) tooltipEl.hidden = true;
+}
+
+function bindInfoTips() {
+  document.addEventListener('pointerover', (event) => {
+    const tip = event.target.closest?.('.info-tip');
+    if (tip && event.pointerType !== 'touch') showInfoTip(tip);
+  });
+  document.addEventListener('pointerout', (event) => {
+    const tip = event.target.closest?.('.info-tip');
+    if (tip && tip === tooltipTarget && !tip.contains(event.relatedTarget)) hideInfoTip();
+  });
+  document.addEventListener('focusin', (event) => {
+    const tip = event.target.closest?.('.info-tip');
+    if (tip) showInfoTip(tip);
+  });
+  document.addEventListener('focusout', (event) => {
+    const tip = event.target.closest?.('.info-tip');
+    if (tip && tip === tooltipTarget) hideInfoTip();
+  });
+  document.addEventListener('click', (event) => {
+    const tip = event.target.closest?.('.info-tip');
+    if (!tip) { hideInfoTip(); return; }
+    if (tooltipTarget !== tip) showInfoTip(tip);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') hideInfoTip();
+  });
+  window.addEventListener('scroll', hideInfoTip, true);
+  window.addEventListener('resize', hideInfoTip);
+}
+
 function assetInitials(asset) {
   return (assetDisplayName(asset) || '?').slice(0, 2).toUpperCase();
 }
@@ -437,8 +629,7 @@ function renderScanStationView() {
       <section class="panel hero-scan station-hero">
         <div class="hero-head">
           <div>
-            <h2>Scan Station — Check In / Check Out</h2>
-            <p>Focused scanning for signing items in and out. Scan an item, enter the authorized user code, and confirm the right action.</p>
+            <h2>Scan Station — Check In / Check Out ${infoTip("Focused scanning for signing items in and out. After a scan, TagVouch checks the item out when available or checks it in when signed out — then asks for the user code.")}</h2>
           </div>
           <button type="button" class="btn btn-sm btn-ghost" data-action="open-scanner">${icon('scan', 14)} All scan options</button>
         </div>
@@ -450,7 +641,6 @@ function renderScanStationView() {
           <input id="client-wedge-input" class="form-input mono" placeholder="USB / Bluetooth keyboard-wedge RFID or Barcode scanner (press Enter)…" autocomplete="off">
           <button type="submit" class="btn btn-dark">${icon('keyboard', 15)} Scan</button>
         </form>
-        <div class="station-hint mt-3">${icon('info', 14)} After a scan, TagVouch checks the item out when available or checks it in when signed out — then asks for the user code.</div>
       </section>
       ${last ? `
       <section class="panel station-result">
@@ -473,8 +663,7 @@ function renderClientView() {
       <section class="panel hero-scan">
         <div class="hero-head">
           <div>
-            <h2>Physical Scan — Prove Presence, Sign Out, or Return</h2>
-            <p>Direct scans immediately verify physical presence. Clicking an item below requires scanning it to prove it's there.</p>
+            <h2>Physical Scan — Prove Presence, Sign Out, or Return ${infoTip("Direct scans immediately verify physical presence. Clicking an item below requires scanning it to prove it's there.")}</h2>
           </div>
           <button type="button" class="btn btn-sm btn-ghost" data-action="open-scanner">${icon('scan', 14)} All scan options</button>
         </div>
@@ -488,10 +677,7 @@ function renderClientView() {
         </form>
       </section>
       <div class="section-head">
-        <div>
-          <h2>Asset Catalog</h2>
-          <p class="small">Browse, search, and act on inventory with fresh physical-presence proof.</p>
-        </div>
+        <h2>Asset Catalog ${infoTip("Browse, search, and act on inventory with fresh physical-presence proof.")}</h2>
       </div>
       ${renderCatalog('client')}
     </div>
@@ -645,7 +831,7 @@ async function openItemDetail(assetId, options = {}) {
     <div class="detail-grid">
       <div>
         <div class="detail-photo" id="detail-photo">${asset.has_photo ? '' : assetPhotoPlaceholder(asset)}</div>
-        <div class="detail-actions">${actions.join('')}</div>
+        <div class="detail-actions">${actions.join('')}${infoTip(state.adminUnlocked ? 'Admin actions available.' : "Catalog actions require scanning this exact item first (Proof It's There gate).")}</div>
       </div>
       <div>
         <div class="flex items-center justify-between gap-2 wrap mb-2">
@@ -664,7 +850,6 @@ async function openItemDetail(assetId, options = {}) {
           <dt>Last verified</dt><dd>${asset.last_verified_at ? `${esc(formatDateTime(asset.last_verified_at))}<br><span class="muted small">${esc(asset.last_verified_by || '—')} · ${esc(methodLabel(asset.last_verified_method))}</span>` : '<span class="muted">Never</span>'}</dd>
           <dt>Description</dt><dd>${esc(asset.description || '—')}</dd>
         </dl>
-        <p class="form-hint mt-3">${state.adminUnlocked ? 'Admin actions available.' : 'Catalog actions require scanning this exact item first (Proof It\'s There gate).'}</p>
       </div>
     </div>
   `;
@@ -674,7 +859,7 @@ async function openItemDetail(assetId, options = {}) {
     const url = await photoUrlFor(asset);
     photoUrl = url;
     const holder = qs('#detail-photo', modal.body);
-    if (holder && url) holder.innerHTML = `<img src="${url}" alt="${esc(assetDisplayName(asset))}">`;
+    if (holder) holder.innerHTML = url ? `<img src="${url}" alt="${esc(assetDisplayName(asset))}">` : assetPhotoPlaceholder(asset);
   }
   // Revoke only if we created a temporary URL; cached URLs stay valid for the session.
   if (photoUrl && !Array.from(photoCache.values()).some((entry) => entry.url === photoUrl)) {
@@ -983,7 +1168,7 @@ async function handleDirectScanResult(res, session, modal, scanner) {
     const canAdd = (state.adminUnlocked || !state.settings.adminPinSet) && state.view !== 'scan';
     modal.setTitle('Unknown Tag');
     modal.body.innerHTML = `
-      <div class="scan-banner warning">${icon('warning', 18)} No asset matches this tag.</div>
+      <div class="scan-banner warning">${icon('warning', 18)} <span>No asset matches this tag. ${infoTip("This pending scan is recorded. If you close the scanner, it will be preserved as UNFINISHED.")}</span></div>
       <dl class="kv-list">
         <dt>Scanned value</dt><dd class="mono">${esc(scanIdentifier || '—')}</dd>
         <dt>NFC UID</dt><dd class="mono">${esc(res.uid || '—')}</dd>
@@ -993,7 +1178,6 @@ async function handleDirectScanResult(res, session, modal, scanner) {
         ${parsed.model ? `<dt>Tag model</dt><dd>${esc(parsed.model)}</dd>` : ''}
         ${parsed.description ? `<dt>Tag description</dt><dd>${esc(parsed.description)}</dd>` : ''}
       </dl>
-      <p class="form-hint mt-3">This pending scan is recorded. If you close the scanner, it will be preserved as UNFINISHED.</p>
       <div class="detail-actions mt-3">
         <button type="button" class="btn btn-primary" data-action="scan-again">${icon('scan', 15)} Scan Again</button>
         ${canAdd ? `<button type="button" class="btn btn-success" data-action="unknown-add">${icon('plus', 15)} Add to Inventory</button>` : ''}
@@ -1032,7 +1216,7 @@ async function handleDirectScanResult(res, session, modal, scanner) {
 
 function gateHtml(asset, action) {
   return `
-    <div class="scan-banner info">${icon('verify', 18)} <span>Proof It's There — scan this exact item to ${esc(actionLabel(action).toLowerCase())}.</span></div>
+    <div class="scan-banner info">${icon('verify', 18)} <span>Proof It's There — scan this exact item to ${esc(actionLabel(action).toLowerCase())}. ${infoTip("A mismatch or canceled scan is logged. This action needs a fresh scan, not just a tap from the catalog.")}</span></div>
     <div class="panel mb-3">
       <div class="panel-body flex gap-3 items-center wrap">
         <div class="asset-row-photo" style="width:92px">${asset.has_photo ? `<img data-proof-photo="${esc(asset.id)}" alt="">` : assetInitials(asset)}</div>
@@ -1045,7 +1229,6 @@ function gateHtml(asset, action) {
     </div>
     <div id="gate-scanner"></div>
     <div id="gate-error" class="mt-3"></div>
-    <p class="form-hint mt-2">A mismatch or canceled scan is logged. This action needs a fresh scan, not just a tap from the catalog.</p>
   `;
 }
 
@@ -1131,9 +1314,8 @@ function userCodeStepHtml(asset, action, flow, error = '') {
     </div></div>
     <form data-form="user-code-form" id="user-code-form">
       <div class="form-group">
-        <label class="form-label" for="user-code-input">Authorized User Code</label>
+        <label class="form-label" for="user-code-input">Authorized User Code ${infoTip("The user's name is shown for confirmation before anything is changed.")}</label>
         <input class="form-input" id="user-code-input" name="user_code" placeholder="Enter admin-approved user code" autocomplete="off" required>
-        <div class="form-hint">The user's name is shown for confirmation before anything is changed.</div>
       </div>
       ${error ? `<div class="scan-banner danger">${icon('warning', 18)} <span>${esc(error)}</span></div>` : ''}
       <div class="detail-actions">
@@ -1288,10 +1470,9 @@ async function openAssetForm({ assetId = null, draft = null, onSaved = null } = 
   const body = `
     <form id="asset-form" data-form="asset-form" novalidate>
       <div id="asset-form-error"></div>
-      ${isNew ? `<p class="form-hint mb-3">Serial number, Brand, Model, Category, Location, and Description are required so new items are searchable.</p>` : ''}
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label" for="asset-serial">Serial number *</label>
+          <label class="form-label" for="asset-serial">Serial number * ${isNew ? infoTip('Serial number, Brand, Model, Category, Location, and Description are required so new items are searchable.') : ''}</label>
           <input class="form-input" id="asset-serial" name="serial_number" value="${esc(base.serial_number || '')}" required autocomplete="off">
         </div>
         <div class="form-group">
@@ -1332,13 +1513,12 @@ async function openAssetForm({ assetId = null, draft = null, onSaved = null } = 
         <button type="button" class="btn btn-secondary btn-sm" data-action="add-custom-row" data-target="asset-custom-rows">${icon('plus', 14)} Add custom field</button>
       </fieldset>
       <fieldset class="fieldset">
-        <legend>Photo</legend>
+        <legend>Photo ${infoTip('Stored directly inside SQLite, cropped to 16:10 and compressed to JPEG.')}</legend>
         <div class="detail-photo mb-2" id="asset-photo-preview">${existing?.has_photo ? assetPhotoPlaceholder(existing) : assetPhotoPlaceholder(base)}</div>
         <div class="input-group">
           <input type="file" class="form-input" id="asset-photo-input" accept="image/*">
           <button type="button" class="btn btn-ghost" data-action="remove-asset-photo">Remove</button>
         </div>
-        <div class="form-hint">Stored directly inside SQLite, cropped to 16:10 and compressed to JPEG.</div>
       </fieldset>
       <div class="form-group">
         <label class="check-row"><input type="checkbox" id="asset-save-template"> Save custom fields as a reusable template</label>
@@ -1494,7 +1674,10 @@ async function openUserForm(user = null) {
   const body = `
     <form id="user-form" data-form="user-form">
       <div id="user-form-error"></div>
-      <div class="form-group"><label class="form-label" for="user-code-field">User code *</label><input class="form-input mono" id="user-code-field" name="user_code" value="${esc(user?.user_code || '')}" required autocomplete="off"></div>
+      <div class="form-group">
+        <label class="form-label" for="user-code-field">User code ${user?.code_unavailable ? '' : '*'} ${user?.code_unavailable ? infoTip('Only a verification hash is cached offline. Leave blank to keep the existing code, or enter a new one to replace it.') : ''}</label>
+        <input class="form-input mono" id="user-code-field" name="user_code" value="${esc(user?.user_code || '')}"${user?.code_unavailable ? ' placeholder="New code (leave blank to keep current)"' : ' required'} autocomplete="off">
+      </div>
       <div class="form-group"><label class="form-label" for="user-name-field">Full name *</label><input class="form-input" id="user-name-field" name="name" value="${esc(user?.name || '')}" required></div>
       <div class="form-group"><label class="check-row"><input type="checkbox" name="active" ${user ? (user.active ? 'checked' : '') : 'checked'}> Active — allowed to authorize transactions</label></div>
     </form>
@@ -1512,11 +1695,12 @@ async function handleUserFormSubmit() {
   const form = qs('#user-form');
   const uf = state.userForm;
   if (!form || !uf) return;
+  const code = form.elements.user_code.value.trim();
   const input = {
-    user_code: form.elements.user_code.value.trim(),
     name: form.elements.name.value.trim(),
     active: form.elements.active.checked
   };
+  if (code || !uf.id) input.user_code = code;
   try {
     if (uf.id) await state.store.updateUser(uf.id, input);
     else await state.store.createUser(input);
@@ -1589,14 +1773,13 @@ function renderAdminLock() {
       <div class="panel">
         <div class="panel-body" style="text-align:center;padding:28px">
           <div class="empty-icon" style="width:54px;height:54px;margin:0 auto 12px;border-radius:15px;background:var(--color-primary-soft);color:var(--color-primary-light);display:flex;align-items:center;justify-content:center">${icon('lock', 26)}</div>
-          <h2>Admin View Locked</h2>
-          <p class="small mt-2">Enter the Admin PIN (4–8 digits) to open inventory management, provisioning, users, logs, and database tools.</p>
+          <h2>Admin View Locked ${infoTip('Enter the Admin PIN (4–8 digits) to open inventory management, provisioning, users, logs, and database tools. 5 incorrect attempts trigger a temporary timeout that escalates on repeat lockouts.')}</h2>
+          <p class="small mt-2">Enter the Admin PIN (4–8 digits) to unlock.</p>
           <form id="unlock-admin-form" data-form="unlock-admin-form" class="mt-3">
             <input class="form-input" id="admin-pin-input" type="password" inputmode="numeric" minlength="4" maxlength="8" placeholder="4–8 digit PIN" autocomplete="off" style="text-align:center;letter-spacing:0.5em;font-size:18px" required ${left > 0 ? 'disabled' : ''}>
             <div id="admin-pin-error" class="form-error">${left > 0 ? `Too many incorrect attempts. Try again in ${left}s.` : ''}</div>
             <button type="submit" id="unlock-admin-btn" class="btn btn-primary btn-lg btn-block mt-3" ${left > 0 ? 'disabled' : ''}>${icon('unlock', 17)} Unlock Admin</button>
           </form>
-          <p class="form-hint mt-2">5 incorrect attempts trigger a temporary timeout that escalates on repeat lockouts.</p>
           <button type="button" class="btn btn-ghost mt-3" data-action="open-role-screen">${icon('users', 15)} Switch Role</button>
         </div>
       </div>
@@ -1664,12 +1847,11 @@ async function renderAdminProvision() {
   const templates = await state.store.listTemplates();
   const first = state.assets.length ? incrementSerial(state.assets[0].serial_number) : 'TV-0001';
   return `
-    <div class="section-head"><div><h2>Batch Provisioning</h2><p class="small">Create a range of new assets from one template and serial sequence.</p></div></div>
+    <div class="section-head"><h2>Batch Provisioning ${infoTip('Create a range of new assets from one template and serial sequence. Serial range, Brand, Model, Category, Location, and Description are required so provisioned items are searchable.')}</h2></div>
     <div class="panel">
       <div class="panel-body">
         <form id="provision-form" data-form="provision-form">
           <div id="provision-error"></div>
-          <p class="form-hint mb-3">Serial range, Brand, Model, Category, Location, and Description are required so provisioned items are searchable.</p>
           <div class="form-row-3">
             <div class="form-group"><label class="form-label" for="provision-first">First serial *</label><input class="form-input mono" id="provision-first" name="first_serial" value="${esc(first)}" required></div>
             <div class="form-group"><label class="form-label" for="provision-count">Count (1–100) *</label><input class="form-input" id="provision-count" name="count" type="number" min="1" max="100" value="5" required></div>
@@ -1776,7 +1958,7 @@ async function renderAdminWriter() {
   const templates = await state.store.listTemplates();
   const selected = state.assets.slice().sort((a, b) => a.serial_number.localeCompare(b.serial_number));
   return `
-    <div class="section-head"><div><h2>Pro NFC Tag Writer</h2><p class="small">Write compact JSON or pipe-delimited payloads directly to NFC tags.</p></div></div>
+    <div class="section-head"><h2>Pro NFC Tag Writer ${infoTip('Write compact JSON or pipe-delimited payloads directly to NFC tags.')}</h2></div>
     <div class="detail-grid">
       <div class="panel">
         <div class="panel-head"><span class="panel-title">Tag Payload</span><button type="button" class="btn btn-ghost btn-sm" data-action="writer-copy">${icon('copy', 14)} Copy Payload</button></div>
@@ -1815,24 +1997,16 @@ async function renderAdminWriter() {
           </div>
           <div class="detail-actions">
             <button type="button" class="btn btn-primary" id="writer-write-btn" data-action="writer-write">Write to NFC Tag</button>
+            ${!isNfcSupported() ? infoTip('Web NFC is not available in this browser. You can still build and copy the payload for another writer.') : ''}
           </div>
-          ${!isNfcSupported() ? `<p class="form-hint mt-2">${icon('info', 13)} Web NFC is not available in this browser. You can still build and copy the payload for another writer.</p>` : ''}
         </div>
       </div>
       <div>
         <div class="panel">
-          <div class="panel-head"><span class="panel-title">Payload Preview</span></div>
+          <div class="panel-head"><span class="panel-title">Payload Preview ${infoTip('JSON carries serial, brand, model, description, and custom fields — best for TagVouch-written tags. Pipe writes SN|Brand|Model|Description — compact and readable by simple readers. The byte meter includes UTF-8 text plus NDEF record and TLV overhead, so the remaining count reflects what actually fits on the tag.')}</span></div>
           <div class="panel-body">
             <pre class="code-box" id="writer-payload"></pre>
             <div class="byte-meter" id="writer-meter"></div>
-          </div>
-        </div>
-        <div class="panel">
-          <div class="panel-head"><span class="panel-title">Tag Payloads Explained</span></div>
-          <div class="panel-body small muted" style="line-height:1.7">
-            <p><strong class="mono">JSON</strong> carries serial, brand, model, description, and custom fields. Best for TagVouch-written tags.</p>
-            <p><strong class="mono">Pipe</strong> writes <span class="mono">SN|Brand|Model|Description</span> — compact and readable by simple readers.</p>
-            <p class="mt-2">The byte meter includes UTF-8 text plus NDEF record and TLV overhead, so the remaining count reflects what actually fits on the tag.</p>
           </div>
         </div>
       </div>
@@ -1867,11 +2041,11 @@ async function performNfcWrite({ readOnly }) {
 function renderAdminUsers() {
   return `
     <div class="section-head">
-      <div><h2>Authorized Users</h2><p class="small">Every check in, check out, and catalog verify requires one of these user codes.</p></div>
+      <h2>Authorized Users ${infoTip("Every check in, check out, and catalog verify requires one of these user codes.")}</h2>
       <button type="button" class="btn btn-primary" data-action="add-user">${icon('plus', 15)} Add User</button>
     </div>
     ${state.users.length ? `<div class="table-scroll"><table class="log-table"><thead><tr><th>Code</th><th>Name</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-      ${state.users.map((user) => `<tr><td class="mono">${esc(user.user_code)}</td><td><strong>${esc(user.name)}</strong></td><td>${user.active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">Inactive</span>'}</td><td><div class="flex gap-2"><button type="button" class="btn btn-secondary btn-sm" data-action="edit-user" data-id="${esc(user.id)}">${icon('edit', 13)} Edit</button><button type="button" class="btn btn-ghost btn-sm" data-action="delete-user" data-id="${esc(user.id)}">${icon('trash', 13)} Delete</button></div></td></tr>`).join('')}
+      ${state.users.map((user) => `<tr><td class="mono">${user.code_unavailable ? '<span class="badge badge-muted">Cached hash only</span>' : esc(user.user_code)}</td><td><strong>${esc(user.name)}</strong></td><td>${user.active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">Inactive</span>'}</td><td><div class="flex gap-2"><button type="button" class="btn btn-secondary btn-sm" data-action="edit-user" data-id="${esc(user.id)}">${icon('edit', 13)} Edit</button><button type="button" class="btn btn-ghost btn-sm" data-action="delete-user" data-id="${esc(user.id)}">${icon('trash', 13)} Delete</button></div></td></tr>`).join('')}
     </tbody></table></div>` : `<div class="empty-state"><div class="empty-icon">${icon('users', 24)}</div><h3>No authorized users yet</h3><p>Add a user code so staff can authorize check in, check out, and verification transactions.</p><button type="button" class="btn btn-primary" data-action="add-user">${icon('plus', 15)} Add First User</button></div>`}
   `;
 }
@@ -1882,7 +2056,7 @@ async function renderAdminLogs() {
   state.logData = { scans: data, audits: audit };
   return `
     <div class="section-head">
-      <div><h2>Scan &amp; Audit Logs</h2><p class="small">Pending scans are logged immediately; canceled, abandoned, mismatched, and unauthorized attempts stay preserved.</p></div>
+      <h2>Scan &amp; Audit Logs ${infoTip("Pending scans are logged immediately; canceled, abandoned, mismatched, and unauthorized attempts stay preserved.")}</h2>
       <button type="button" class="btn btn-secondary" data-action="refresh-logs">${icon('refresh', 15)} Refresh</button>
     </div>
     <div class="catalog-toolbar">
@@ -1931,15 +2105,23 @@ async function renderAdminDatabase() {
   const photoPct = Math.min(100, Math.round((stats.photoBytes / total) * 100));
   const logPct = Math.min(100, Math.round((stats.logBytes / total) * 100));
   const isRemote = info.mode === 'remote';
+  const offlineCache = isRemote && info.sync === 'offline';
+  const supportsFileLink = state.store.supportsFileLink();
   const cfg = loadConfig() || {};
+  const storageModeTip = isRemote
+    ? 'Connected to the TagVouch server. Multiple phones and desktops share this database. Inventory, recent logs, active user verification hashes, and viewed photos are cached in this browser for offline use; queued changes sync automatically when the server is reachable.'
+    : `Local mode stores SQLite inside this browser and persists automatically to IndexedDB.${supportsFileLink ? '' : ' File System Access API is not available in this browser; IndexedDB auto-save and .sqlite backups still work.'}`;
+  const secretsTip = isRemote
+    ? (state.settings.secretsEnabled ? 'The server has TAGVOUCH_SECRETS_KEY set, so stored credentials are encrypted at rest.' : 'Set TAGVOUCH_SECRETS_KEY on the server environment to enable encrypted credential storage.')
+    : 'Optional at-rest encryption for passwords/PINs and authorized user codes using AES-256-GCM. Only enabled when a secrets key exists. The key is stored on this device separately from the SQLite file. Without it, encrypted credentials in the database cannot be unlocked.';
   return `
-    <div class="section-head"><div><h2>Database &amp; Storage</h2><p class="small">Plain-English storage tools for backups, log cleanup, imports, and local/remote SQLite.</p></div></div>
+    <div class="section-head"><h2>Database &amp; Storage ${infoTip('Plain-English storage tools for backups, log cleanup, imports, and local/remote SQLite.')}</h2></div>
     <div class="card-grid">
       <div class="panel">
         <div class="panel-head"><span class="panel-title">Storage Size</span><span class="badge ${isRemote ? 'badge-accent' : 'badge-primary'}">${isRemote ? 'Remote Server' : 'Local SQLite'}</span></div>
         <div class="panel-body">
           <div class="stat-value">${esc(formatBytes(stats.totalBytes))}</div>
-          <div class="stat-label mb-3">Total database size · ${stats.assetCount} assets · ${stats.photoCount} photos</div>
+          <div class="stat-label mb-3">${offlineCache ? 'Offline cache size on this device' : 'Total database size'} · ${stats.assetCount} assets · ${stats.photoCount} photos</div>
           <div class="meter-labels"><span>Database pages used</span><span>${esc(formatBytes(stats.usedBytes))}</span></div>
           <div class="meter-track mb-2"><div class="meter-fill" style="width:${usedPct}%"></div></div>
           <div class="meter-labels"><span>Photos stored in SQLite</span><span>${esc(formatBytes(stats.photoBytes))}</span></div>
@@ -1951,10 +2133,14 @@ async function renderAdminDatabase() {
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Storage Mode</span></div>
+        <div class="panel-head"><span class="panel-title">Storage Mode ${infoTip(storageModeTip)}</span></div>
         <div class="panel-body">
           ${isRemote ? `
-            <p class="small mb-3">Connected to <span class="mono">${esc(info.baseUrl)}</span>. Multiple phones and desktops can share this server database.</p>
+            <dl class="kv-list mb-3">
+              <dt>Server</dt><dd class="mono">${esc(info.baseUrl)}</dd>
+              <dt>Sync status</dt><dd>${esc(info.sync)}${info.pending ? ` · ${info.pending} queued` : ''}${info.lastSyncAt ? ` · last sync ${esc(formatDateTime(info.lastSyncAt))}` : ''}</dd>
+              ${info.syncError ? `<dt>Sync message</dt><dd>${esc(info.syncError)}</dd>` : ''}
+            </dl>
             <div class="form-group"><label class="form-label" for="db-remote-url">Server URL</label><input class="form-input" id="db-remote-url" value="${esc(cfg.baseUrl || info.baseUrl || '')}" placeholder="https://inventory.example.com"></div>
             <div class="form-group"><label class="form-label" for="db-remote-key">API Key</label><input class="form-input mono" id="db-remote-key" type="password" value="${esc(cfg.apiKey || '')}" placeholder="TAGVOUCH_API_KEY"></div>
             <div class="detail-actions">
@@ -1962,18 +2148,17 @@ async function renderAdminDatabase() {
               <button type="button" class="btn btn-primary" data-action="db-remote-save">Save &amp; Reconnect</button>
             </div>
           ` : `
-            <p class="small mb-2">Local mode stores SQLite inside this browser and persists automatically to IndexedDB.</p>
             <dl class="kv-list mb-3">
               <dt>Linked file</dt><dd>${info.linked ? `<span class="mono">${esc(info.fileName)}</span> ${info.needsFilePermission ? '<span class="badge badge-warning">Permission needed</span>' : '<span class="badge badge-success">Synced</span>'}` : '<span class="muted">Not linked</span>'}</dd>
               <dt>Sync status</dt><dd>${esc(info.sync)}</dd>
             </dl>
             <div class="detail-actions">
-              ${state.store.supportsFileLink() ? `
+              ${supportsFileLink ? `
                 <button type="button" class="btn btn-primary" data-action="db-link-file">${icon('download', 15)} Link New .sqlite File</button>
                 <button type="button" class="btn btn-secondary" data-action="db-open-file">${icon('upload', 15)} Open Linked .sqlite</button>
                 ${info.linked ? `<button type="button" class="btn btn-ghost" data-action="db-unlink">Unlink</button>` : ''}
                 ${info.needsFilePermission ? `<button type="button" class="btn btn-secondary" data-action="db-grant-permission">Grant File Permission</button>` : ''}
-              ` : `<p class="form-hint">File System Access API is not available in this browser. IndexedDB auto-save and .sqlite backups still work.</p>`}
+              ` : ''}
             </div>
             <div class="detail-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="db-connect-remote">${icon('database', 14)} Connect to a Remote Server Instead…</button></div>
           `}
@@ -1983,9 +2168,8 @@ async function renderAdminDatabase() {
     </div>
     <div class="card-grid mt-3">
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Backup &amp; Restore (.sqlite)</span></div>
+        <div class="panel-head"><span class="panel-title">Backup &amp; Restore (.sqlite) ${infoTip('Download a complete copy of the database, or restore a previously downloaded .sqlite file. Restoring replaces current data.')}</span></div>
         <div class="panel-body">
-          <p class="small mb-3">Download a complete copy of the database, or restore a previously downloaded <span class="mono">.sqlite</span> file. Restoring replaces current data.</p>
           <div class="detail-actions">
             <button type="button" class="btn btn-primary" data-action="db-backup">${icon('download', 15)} Download .sqlite Backup</button>
             <label class="btn btn-secondary" for="db-restore-input" style="margin:0">${icon('upload', 15)} Restore from .sqlite<input type="file" id="db-restore-input" accept=".sqlite,.db,application/vnd.sqlite3,application/octet-stream" hidden></label>
@@ -1993,9 +2177,8 @@ async function renderAdminDatabase() {
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Backup &amp; Clear Old Logs</span></div>
+        <div class="panel-head"><span class="panel-title">Backup &amp; Clear Old Logs ${infoTip('Downloads a JSON archive of old scan + audit logs first. Only after the archive is downloaded are those log rows removed and VACUUM run. Assets, photos, users, templates, and settings stay intact.')}</span></div>
         <div class="panel-body">
-          <p class="small mb-2">Downloads a JSON archive of old scan + audit logs first. Only after the archive is downloaded are those log rows removed and <span class="mono">VACUUM</span> run. Assets, photos, users, templates, and settings stay intact.</p>
           <div class="form-group"><label class="form-label" for="db-log-retention">Clear logs older than</label><select class="form-select" id="db-log-retention"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="all">All logs</option></select></div>
           <button type="button" class="btn btn-danger" data-action="db-clear-logs">${icon('archive', 15)} Download Log Archive &amp; Clear</button>
         </div>
@@ -2003,9 +2186,8 @@ async function renderAdminDatabase() {
     </div>
     <div class="card-grid mt-3">
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Import &amp; Export</span></div>
+        <div class="panel-head"><span class="panel-title">Import &amp; Export ${infoTip('Flattened export keeps core columns and custom.<key> columns. JSON import/export supports the same fields.')}</span></div>
         <div class="panel-body">
-          <p class="small mb-3">Flattened export keeps core columns and <span class="mono">custom.&lt;key&gt;</span> columns. JSON import/export supports the same fields.</p>
           <div class="detail-actions">
             <button type="button" class="btn btn-secondary" data-action="db-export-csv">${icon('download', 15)} Export CSV</button>
             <button type="button" class="btn btn-secondary" data-action="db-export-json">${icon('download', 15)} Export JSON</button>
@@ -2026,8 +2208,7 @@ async function renderAdminDatabase() {
           </form>
           <hr class="hr">
           <form id="db-pin-form" data-form="db-pin-form">
-            <div class="form-label">Admin View PIN <span class="badge ${state.settings.adminPinSet ? 'badge-success' : 'badge-muted'}">${state.settings.adminPinSet ? 'Set' : 'Not set'}</span></div>
-            <p class="form-hint mb-2">Optional 4–8 digit PIN. Leave blank when removing. After 5 incorrect attempts, login is temporarily locked with an escalating timeout.</p>
+            <div class="form-label">Admin View PIN <span class="badge ${state.settings.adminPinSet ? 'badge-success' : 'badge-muted'}">${state.settings.adminPinSet ? 'Set' : 'Not set'}</span> ${infoTip('Optional 4–8 digit PIN. Leave blank when removing. After 5 incorrect attempts, login is temporarily locked with an escalating timeout.')}</div>
             <div class="form-row">
               <input class="form-input" id="db-pin-new" type="password" inputmode="numeric" minlength="4" maxlength="8" placeholder="New 4–8 digit PIN" autocomplete="off">
               <input class="form-input" id="db-pin-confirm" type="password" inputmode="numeric" minlength="4" maxlength="8" placeholder="Confirm PIN" autocomplete="off">
@@ -2038,18 +2219,14 @@ async function renderAdminDatabase() {
             </div>
           </form>
           <hr class="hr">
-          <div class="form-label">Encrypted Credential Storage <span class="badge ${state.settings.secretsEnabled ? 'badge-success' : 'badge-muted'}">${state.settings.secretsEnabled ? 'Enabled' : 'Disabled'}</span></div>
+          <div class="form-label">Encrypted Credential Storage <span class="badge ${state.settings.secretsEnabled ? 'badge-success' : 'badge-muted'}">${state.settings.secretsEnabled ? 'Enabled' : 'Disabled'}</span> ${infoTip(secretsTip)}</div>
           ${state.settings.secretsLocked ? `<div class="scan-banner danger">${icon('warning', 16)} <span>Encrypted credentials were found, but no matching secrets key is available. Enter the secrets key${isRemote ? ' on the server' : ''} to unlock them.</span></div>` : ''}
-          <p class="form-hint mb-2">Optional at-rest encryption for passwords/PINs and authorized user codes using AES-256-GCM. Only enabled when a secrets key exists.</p>
-          ${isRemote ? `
-            <p class="small">${state.settings.secretsEnabled ? 'The server has TAGVOUCH_SECRETS_KEY set, so stored credentials are encrypted at rest.' : 'Set TAGVOUCH_SECRETS_KEY on the server environment to enable encrypted credential storage.'}</p>
-          ` : `
+          ${isRemote ? '' : `
             <form id="db-secrets-form" data-form="db-secrets-form">
               <div class="form-row">
                 <input class="form-input" id="db-secrets-key" type="password" placeholder="${state.settings.secretsEnabled ? 'Enter a new secrets key to re-encrypt' : 'Enter a secrets key to enable encryption'}" autocomplete="new-password">
                 <button type="submit" class="btn btn-secondary btn-sm">${icon('lock', 14)} ${state.settings.secretsEnabled ? 'Change Key' : 'Enable Encryption'}</button>
               </div>
-              <div class="form-hint">The key is stored on this device separately from the SQLite file. Without it, encrypted credentials in the database cannot be unlocked.</div>
               ${state.settings.secretsEnabled ? `<div class="detail-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="db-remove-secrets-key">Remove Key &amp; Decrypt</button></div>` : ''}
             </form>
           `}
@@ -2085,7 +2262,7 @@ async function renderApp() {
   state.adminTab = route.adminTab;
   if (!state.settings.adminPinSet) state.adminUnlocked = true;
   if (state.view === 'admin' && state.settings.adminPinSet && !state.adminUnlocked) {
-    document.getElementById('app').innerHTML = `<div class="app-shell">${renderHeader()}<main class="app-main">${renderAdminLock()}</main>${renderFooter()}</div>`;
+    document.getElementById('app').innerHTML = `<div class="app-shell">${renderHeader()}${offlineBannerSlotHtml()}<main class="app-main">${renderAdminLock()}</main>${renderFooter()}</div>`;
     resetIdleTimer();
     return;
   }
@@ -2093,7 +2270,7 @@ async function renderApp() {
   if (state.view === 'scan') content = renderScanStationView();
   else if (state.view === 'client') content = renderClientView();
   else content = await renderAdminView();
-  document.getElementById('app').innerHTML = `<div class="app-shell">${renderHeader()}<main class="app-main">${content}</main>${renderFooter()}</div>`;
+  document.getElementById('app').innerHTML = `<div class="app-shell">${renderHeader()}${offlineBannerSlotHtml()}<main class="app-main">${content}</main>${renderFooter()}</div>`;
   updateInstallButton();
   if (state.view === 'client' || (state.view === 'admin' && state.adminTab === 'catalog')) {
     renderCatalogResultsOnly();
@@ -2292,14 +2469,12 @@ function renderOnboarding() {
           <div class="form-group"><label class="form-label" for="ob-pin-confirm">Confirm Admin PIN</label><input class="form-input mono" id="ob-pin-confirm" type="password" inputmode="numeric" minlength="4" maxlength="8" value="${esc(d.pinConfirm)}" placeholder="Repeat PIN" autocomplete="off"></div>
         </div>
         <div class="form-group">
-          <label class="form-label" for="ob-secrets-key">Optional Secrets Key (enables encrypted password &amp; user-code storage)</label>
+          <label class="form-label" for="ob-secrets-key">Optional Secrets Key (enables encrypted password &amp; user-code storage) ${infoTip('When set, the Admin PIN hash and authorized user codes are encrypted at rest with AES-256-GCM. The key is stored on this device, not in the SQLite database.')}</label>
           <input class="form-input" id="ob-secrets-key" type="password" value="${esc(d.secretsKey)}" placeholder="Leave blank to keep credentials unencrypted" autocomplete="new-password">
-          <div class="form-hint">When set, the Admin PIN hash and authorized user codes are encrypted at rest with AES-256-GCM. The key is stored on this device, not in the SQLite database.</div>
         </div>
         <div class="sample-toggle">
           <div>
-            <div style="font-size:13px;font-weight:700">Load Sample Assets and Users</div>
-            <div class="small muted">Great for testing scanning, presence verification, and photo cards immediately. Uncheck to start completely blank.</div>
+            <div style="font-size:13px;font-weight:700">Load Sample Assets and Users ${infoTip('Great for testing scanning, presence verification, and photo cards immediately. Uncheck to start completely blank.')}</div>
           </div>
           <input type="checkbox" id="ob-sample" ${d.sampleData ? 'checked' : ''}>
         </div>
@@ -2315,12 +2490,10 @@ function renderOnboarding() {
     const canLink = Boolean(state.store?.supportsFileLink());
     body = `
       <div class="wizard-card stack">
-        <h2>Step 3: Optional Local File Auto-Sync</h2>
-        <p class="small">TagVouch saves your SQLite database in browser storage automatically. You can also link a visible <strong><code>inventory.sqlite</code></strong> file in any folder (such as Documents, OneDrive, or Google Drive) so backups stay visible on disk.</p>
+        <h2>Step 3: Optional Local File Auto-Sync ${infoTip('TagVouch saves your SQLite database in browser storage automatically. You can also link a visible inventory.sqlite file in any folder (such as Documents, OneDrive, or Google Drive) so backups stay visible on disk. Uses Chrome/Edge File System Access API. On unsupported browsers, download .sqlite backups anytime from Admin → Activity & DB Manager.')}</h2>
         <div class="link-file-box">
           <div class="link-status">${d.linkFileName ? `✓ Linked to ${esc(d.linkFileName)}` : (canLink ? 'No local file linked yet.' : 'File System Access API is not available in this browser — IndexedDB and backup downloads still work.')}</div>
           ${canLink ? `<button type="button" class="btn btn-primary" data-action="onboarding-link-file">${d.linkFileName ? 'Change Linked File' : 'Link Local .sqlite File'}</button>` : ''}
-          <div class="form-hint">Uses Chrome/Edge File System Access API. On unsupported browsers, download .sqlite backups anytime from Admin → Activity &amp; DB Manager.</div>
         </div>
         ${ob.error ? `<div class="scan-banner danger">${icon('warning', 16)} <span>${esc(ob.error)}</span></div>` : ''}
         <div class="wizard-actions">
@@ -2537,6 +2710,8 @@ async function boot() {
   registerServiceWorker();
   bindInstallPrompt();
   bindActivity();
+  bindInfoTips();
+  installOfflineWatchers();
   const config = loadConfig();
   try {
     if (config?.mode === 'remote') {
@@ -2564,6 +2739,8 @@ async function boot() {
 async function handleAction(action, target, event) {
   const id = target.dataset.id;
   switch (action) {
+    case 'sync-now': await syncRemoteNow({ manual: true }); break;
+    case 'dismiss-sync-errors': await state.store?.clearSyncErrors?.(); await renderApp(); break;
     case 'toggle-theme': toggleTheme(); break;
     case 'open-role-screen': showRoleScreen(); break;
     case 'enter-role': enterRole(target.dataset.role); break;
@@ -2986,9 +3163,8 @@ async function handleReadonlyConfirm() {
 
 function openRemoteConnectModal() {
   const body = `
-    <p class="small mb-3">Connect this browser to a shared TagVouch Flask server. Your local browser database remains in IndexedDB and can be reconnected by clearing storage config or using a backup.</p>
     <div id="remote-connect-error"></div>
-    <div class="form-group"><label class="form-label" for="remote-connect-url">Server URL *</label><input class="form-input" id="remote-connect-url" placeholder="https://inventory.example.com or http://localhost:5055"></div>
+    <div class="form-group"><label class="form-label" for="remote-connect-url">Server URL * ${infoTip('Connect this browser to a shared TagVouch Flask server. Your local browser database remains in IndexedDB and can be reconnected by clearing storage config or using a backup.')}</label><input class="form-input" id="remote-connect-url" placeholder="https://inventory.example.com or http://localhost:5055"></div>
     <div class="form-group"><label class="form-label" for="remote-connect-key">API Key *</label><input class="form-input mono" id="remote-connect-key" type="password" placeholder="TAGVOUCH_API_KEY"></div>
     <div class="detail-actions"><button type="button" class="btn btn-secondary" data-action="remote-connect-test">${icon('refresh', 15)} Test Connection</button></div>
     <div id="remote-connect-result" class="mt-3"></div>
@@ -3277,6 +3453,7 @@ document.addEventListener('submit', async (event) => {
       pinLockUntil = 0;
       state.adminUnlocked = true;
       toast('Admin unlocked.', 'success');
+      if (state.store.mode === 'remote') await syncRemoteNow();
       await renderApp();
       return;
     }

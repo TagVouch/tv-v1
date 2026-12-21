@@ -158,6 +158,22 @@ export function parseJson(value, fallback) {
   try { return JSON.parse(value); } catch { return fallback; }
 }
 
+export function redactLogDetails(details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return details;
+  const clean = { ...details };
+  if ('attempted_user_code' in clean) {
+    const value = clean.attempted_user_code;
+    clean.attempted_user_code = value == null || value === '' ? '' : '[redacted]';
+  }
+  for (const key of ['user_code', 'userCode']) {
+    if (key in clean) {
+      const value = clean[key];
+      clean[key] = value == null || value === '' ? '' : '[redacted]';
+    }
+  }
+  return clean;
+}
+
 export function normalizeNfcUid(value) {
   if (!value) return null;
   const cleaned = String(value).trim().replace(/[^a-fA-F0-9]/g, '').toLowerCase();

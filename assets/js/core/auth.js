@@ -53,6 +53,29 @@ export function isValidPin(pin) {
   return /^\d{4,8}$/.test(String(pin ?? ''));
 }
 
+export const USER_CODE_HASH_PREFIX = 'hash:v1:';
+
+export function isHashedUserCode(value) {
+  return typeof value === 'string' && value.startsWith(USER_CODE_HASH_PREFIX);
+}
+
+export async function hashUserCode(code) {
+  const normalized = String(code ?? '').trim().toLowerCase();
+  if (!normalized) return '';
+  const data = new TextEncoder().encode(`tagvouch-user-code-v1:${normalized}`);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function userCodeMatches(stored, candidate) {
+  const normalized = String(candidate ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  if (isHashedUserCode(stored)) {
+    return stored === `${USER_CODE_HASH_PREFIX}${await hashUserCode(normalized)}`;
+  }
+  return String(stored ?? '').trim().toLowerCase() === normalized;
+}
+
 export function lockoutDurationMs(lockouts) {
   const count = Math.max(1, Number(lockouts) || 1);
   return Math.min(PIN_MAX_LOCKOUT_MS, PIN_BASE_LOCKOUT_MS * (2 ** (count - 1)));

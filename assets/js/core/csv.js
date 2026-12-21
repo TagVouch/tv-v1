@@ -2,8 +2,28 @@ import { ASSET_STATUSES, nowIso } from './schema.js';
 
 export const CORE_IMPORT_FIELDS = [
   'serial_number', 'nfc_uid', 'brand', 'model', 'category', 'location',
-  'status', 'purchase_date', 'description'
+  'status', 'checked_out_by', 'checked_out_at', 'purchase_date', 'description',
+  'last_verified_at', 'last_verified_by', 'last_verified_method'
 ];
+
+const NULLABLE_FIELDS = [
+  'nfc_uid', 'checked_out_by', 'checked_out_at',
+  'last_verified_at', 'last_verified_by', 'last_verified_method'
+];
+
+const REQUIRED_SEARCHABLE_FIELDS = [
+  ['brand', 'Brand'],
+  ['model', 'Model'],
+  ['category', 'Category'],
+  ['location', 'Location'],
+  ['description', 'Description']
+];
+
+function missingSearchableFields(asset) {
+  return REQUIRED_SEARCHABLE_FIELDS
+    .filter(([key]) => !String(asset[key] ?? '').trim())
+    .map(([, label]) => label);
+}
 
 function formulaSafe(value) {
   const text = value == null ? '' : String(value);
@@ -63,9 +83,6 @@ export function parseCsv(text) {
 export function flattenAsset(asset) {
   const row = {};
   for (const key of CORE_IMPORT_FIELDS) row[key] = asset[key] ?? '';
-  row.last_verified_at = asset.last_verified_at || '';
-  row.last_verified_by = asset.last_verified_by || '';
-  row.last_verified_method = asset.last_verified_method || '';
   const custom = asset.custom_fields && typeof asset.custom_fields === 'object' ? asset.custom_fields : {};
   for (const [key, value] of Object.entries(custom)) row[`custom.${key}`] = value ?? '';
   return row;
@@ -94,8 +111,13 @@ export function rowToAsset(row) {
     category: '',
     location: '',
     status: 'AVAILABLE',
+    checked_out_by: null,
+    checked_out_at: null,
     purchase_date: '',
     description: '',
+    last_verified_at: null,
+    last_verified_by: null,
+    last_verified_method: null,
     custom_fields: {}
   };
   for (const [rawKey, rawValue] of Object.entries(row)) {
@@ -109,7 +131,10 @@ export function rowToAsset(row) {
     }
   }
   asset.serial_number = String(asset.serial_number || '').trim();
-  asset.nfc_uid = asset.nfc_uid ? String(asset.nfc_uid).trim() : null;
+  for (const key of NULLABLE_FIELDS) {
+    const value = asset[key] == null ? '' : String(asset[key]).trim();
+    asset[key] = value || null;
+  }
   const status = String(asset.status || 'AVAILABLE').trim().toUpperCase().replace(/\s+/g, '_');
   asset.status = ASSET_STATUSES.includes(status) ? status : 'AVAILABLE';
   return asset;
@@ -128,6 +153,11 @@ export function csvToAssets(text) {
     const asset = rowToAsset(row);
     if (!asset.serial_number) {
       errors.push(`Row ${i + 1}: serial_number is required.`);
+      continue;
+    }
+    const missing = missingSearchableFields(asset);
+    if (missing.length) {
+      errors.push(`Row ${i + 1}: required searchable fields missing: ${missing.join(', ')}.`);
       continue;
     }
     const key = asset.serial_number.toLowerCase();
@@ -180,6 +210,11 @@ export function jsonToAssets(text) {
       const asset = rowToAsset(normalizedInput);
       if (!asset.serial_number) {
         errors.push(`Item ${index + 1}: serial_number is required.`);
+        return;
+      }
+      const missing = missingSearchableFields(asset);
+      if (missing.length) {
+        errors.push(`Item ${index + 1}: required searchable fields missing: ${missing.join(', ')}.`);
         return;
       }
       const key = asset.serial_number.toLowerCase();

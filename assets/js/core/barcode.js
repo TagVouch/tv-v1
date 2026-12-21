@@ -15,7 +15,7 @@ export class BarcodeScanner {
   async start(elementId, onDecoded, onError) {
     if (!isCameraScanSupported()) throw new Error('Camera scanning is not supported in this browser.');
     if (this.running) await this.stop();
-    this.instance = new window.Html5Qrcode(elementId, { verbose: false });
+    this.instance = new window.Html5Qrcode(elementId, { verbose: false, useBarCodeDetectorIfSupported: true });
     const config = {
       fps: 10,
       qrbox: (width, height) => {

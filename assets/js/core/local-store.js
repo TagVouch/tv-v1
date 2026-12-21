@@ -1,14 +1,15 @@
 import { SqlDatabase, initSqlEngine } from './db.js';
 import {
   SCHEMA_VERSION, ACTION_LABELS, defaultSettings, hydrateAsset, hydrateUser,
-  newId, normalizeNfcUid, nowIso, parseJson
+  newId, normalizeNfcUid, nowIso, parseJson, redactLogDetails
 } from './schema.js';
 import {
   StoreError, normalizeAssetInput, computeActionUpdate, duplicateAssetDraft,
   matchesIdentifier, isVerifiedToday as verifiedTodayFn
 } from './store.js';
 import {
-  isValidPin, makePinRecord, verifyPin, pinGuardCheck, pinGuardRecordFailure, pinLockedResult
+  isValidPin, makePinRecord, verifyPin, pinGuardCheck, pinGuardRecordFailure, pinLockedResult,
+  USER_CODE_HASH_PREFIX, hashUserCode, isHashedUserCode, userCodeMatches
 } from './auth.js';
 import { assetsToCsv, assetsToJson } from './csv.js';
 import { validateSqliteBytes } from './backup.js';
@@ -21,13 +22,13 @@ import {
 const IDB_NAME = 'tagvouch-local';
 const IDB_STORE = 'kv';
 
-function openIdb() {
+function openIdb(dbName = IDB_NAME) {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB is not available in this browser.'));
       return;
     }
-    const request = indexedDB.open(IDB_NAME, 1);
+    const request = indexedDB.open(dbName, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(IDB_STORE)) request.result.createObjectStore(IDB_STORE);
     };
@@ -36,8 +37,8 @@ function openIdb() {
   });
 }
 
-async function idbGet(key) {
-  const db = await openIdb();
+async function idbGet(dbName, key) {
+  const db = await openIdb(dbName);
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readonly');
@@ -50,8 +51,8 @@ async function idbGet(key) {
   }
 }
 
-async function idbSet(key, value) {
-  const db = await openIdb();
+async function idbSet(dbName, key, value) {
+  const db = await openIdb(dbName);
   try {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
@@ -65,8 +66,8 @@ async function idbSet(key, value) {
   }
 }
 
-async function idbDelete(key) {
-  const db = await openIdb();
+async function idbDelete(dbName, key) {
+  const db = await openIdb(dbName);
   try {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
@@ -84,7 +85,7 @@ const ASSET_META_COLUMNS = `
   checked_out_by, checked_out_at,
   purchase_date, description, custom_fields, photo_mime,
   last_verified_at, last_verified_by, last_verified_method, created_at, updated_at,
-  CASE WHEN photo_blob IS NOT NULL THEN 1 ELSE 0 END AS has_photo
+  CASE WHEN photo_blob IS NOT NULL OR (photo_mime IS NOT NULL AND photo_mime <> '') THEN 1 ELSE 0 END AS has_photo
 `;
 
 function mapAssetRow(row) {
@@ -98,14 +99,15 @@ function mapAssetRow(row) {
 
 function mapScanRow(row) {
   if (!row) return null;
-  return { ...row, details: parseJson(row.details, {}) };
+  return { ...row, user_code: null, details: redactLogDetails(parseJson(row.details, {})) };
 }
 
 function mapAuditRow(row) {
   if (!row) return null;
   return {
     ...row,
-    details: parseJson(row.details, {}),
+    user_code: null,
+    details: redactLogDetails(parseJson(row.details, {})),
     asset_snapshot: parseJson(row.asset_snapshot, null)
   };
 }
@@ -119,8 +121,9 @@ function bytesEqual(a, b) {
 }
 
 export class LocalStore {
-  constructor() {
-    this.mode = 'local';
+  constructor({ idbName = IDB_NAME, mode = 'local' } = {}) {
+    this.mode = mode;
+    this.idbName = idbName;
     this.existed = false;
     this.db = null;
     this.settings = { ...defaultSettings() };
@@ -138,25 +141,27 @@ export class LocalStore {
     const SQL = await initSqlEngine();
     let bytes = null;
     let stored = null;
-    try { stored = await idbGet('db'); } catch { stored = null; }
+    try { stored = await idbGet(this.idbName, 'db'); } catch { stored = null; }
     if (stored instanceof Uint8Array && stored.length > 100) bytes = stored;
     else if (stored instanceof ArrayBuffer && stored.byteLength > 100) bytes = new Uint8Array(stored);
 
-    try { this.fileHandle = await idbGet('fileHandle'); } catch { this.fileHandle = null; }
-    try { this.lastFileWriteAt = Number(await idbGet('lastFileWriteAt')) || 0; } catch { this.lastFileWriteAt = 0; }
-    if (this.fileHandle) {
-      try {
-        const permission = await this.fileHandle.queryPermission({ mode: 'readwrite' });
-        if (permission === 'granted') {
-          const file = await this.fileHandle.getFile();
-          const fileBytes = new Uint8Array(await file.arrayBuffer());
-          const check = validateSqliteBytes(fileBytes);
-          if (check.valid) bytes = fileBytes;
-        } else {
+    if (this.mode === 'local') {
+      try { this.fileHandle = await idbGet(this.idbName, 'fileHandle'); } catch { this.fileHandle = null; }
+      try { this.lastFileWriteAt = Number(await idbGet(this.idbName, 'lastFileWriteAt')) || 0; } catch { this.lastFileWriteAt = 0; }
+      if (this.fileHandle) {
+        try {
+          const permission = await this.fileHandle.queryPermission({ mode: 'readwrite' });
+          if (permission === 'granted') {
+            const file = await this.fileHandle.getFile();
+            const fileBytes = new Uint8Array(await file.arrayBuffer());
+            const check = validateSqliteBytes(fileBytes);
+            if (check.valid) bytes = fileBytes;
+          } else {
+            this.needsFilePermission = true;
+          }
+        } catch {
           this.needsFilePermission = true;
         }
-      } catch {
-        this.needsFilePermission = true;
       }
     }
 
@@ -206,7 +211,7 @@ export class LocalStore {
   }
 
   activeSecretsKey() {
-    return getLocalSecretsKey();
+    return this.mode === 'local' ? getLocalSecretsKey() : '';
   }
 
   async encryptStored(value) {
@@ -326,8 +331,8 @@ export class LocalStore {
       if (!this.db) return;
       const bytes = this.db.exportBytes();
       try {
-        await idbSet('db', bytes);
-        if (this.fileHandle && !this.needsFilePermission) {
+        await idbSet(this.idbName, 'db', bytes);
+        if (this.mode === 'local' && this.fileHandle && !this.needsFilePermission) {
           const permission = await this.fileHandle.queryPermission({ mode: 'readwrite' });
           if (permission === 'granted') await this.writeHandle(bytes);
         }
@@ -345,7 +350,7 @@ export class LocalStore {
     await writable.write(bytes);
     await writable.close();
     this.lastFileWriteAt = Date.now();
-    try { await idbSet('lastFileWriteAt', this.lastFileWriteAt); } catch { /* best-effort */ }
+    try { await idbSet(this.idbName, 'lastFileWriteAt', this.lastFileWriteAt); } catch { /* best-effort */ }
   }
 
   supportsFileLink() {
@@ -396,7 +401,7 @@ export class LocalStore {
     });
     this.fileHandle = handle;
     this.needsFilePermission = false;
-    try { await idbSet('fileHandle', handle); } catch { /* handle persistence is best-effort */ }
+    try { await idbSet(this.idbName, 'fileHandle', handle); } catch { /* handle persistence is best-effort */ }
     await this.persistNow();
     return handle.name;
   }
@@ -412,7 +417,7 @@ export class LocalStore {
     await this.restoreDatabase(bytes);
     this.fileHandle = handle;
     this.needsFilePermission = false;
-    try { await idbSet('fileHandle', handle); } catch { /* ignore */ }
+    try { await idbSet(this.idbName, 'fileHandle', handle); } catch { /* ignore */ }
     await this.persistNow();
     return handle.name;
   }
@@ -420,7 +425,7 @@ export class LocalStore {
   async unlinkFile() {
     this.fileHandle = null;
     this.needsFilePermission = false;
-    try { await idbDelete('fileHandle'); } catch { /* ignore */ }
+    try { await idbDelete(this.idbName, 'fileHandle'); } catch { /* ignore */ }
   }
 
   async testConnection() {
@@ -437,26 +442,24 @@ export class LocalStore {
   }
 
   async assertUniqueUserCode(code, excludeId = null) {
-    const target = String(code ?? '').trim().toLowerCase();
     const rows = this.db.all('SELECT id, user_code FROM authorized_users');
     for (const row of rows) {
       if (excludeId && row.id === excludeId) continue;
       const existing = await this.decryptStored(row.user_code);
-      if (String(existing ?? '').trim().toLowerCase() === target) {
+      if (await userCodeMatches(existing, code)) {
         throw new StoreError('That user code already exists.', 'CONFLICT', 409);
       }
     }
   }
 
-  async loadActiveUserMap() {
+  async loadActiveUsers() {
     const rows = this.db.all('SELECT * FROM authorized_users WHERE active = 1');
-    const map = new Map();
+    const users = [];
     for (const row of rows) {
-      const plain = await this.decryptStored(row.user_code);
-      const code = String(plain ?? '').trim().toLowerCase();
-      if (code) map.set(code, hydrateUser({ ...row, user_code: plain }));
+      const stored = await this.decryptStored(row.user_code);
+      users.push(hydrateUser({ ...row, user_code: stored }));
     }
-    return map;
+    return users;
   }
 
   async createUser(input) {
@@ -508,13 +511,13 @@ export class LocalStore {
   }
 
   async verifyUserCode(code) {
-    const value = String(code ?? '').trim().toLowerCase();
+    const value = String(code ?? '').trim();
     if (!value) return null;
     const rows = this.db.all('SELECT * FROM authorized_users WHERE active = 1');
     for (const row of rows) {
       const stored = await this.decryptStored(row.user_code);
-      if (String(stored ?? '').trim().toLowerCase() === value) {
-        return hydrateUser({ ...row, user_code: stored });
+      if (await userCodeMatches(stored, value)) {
+        return hydrateUser({ ...row, user_code: value });
       }
     }
     return null;
@@ -758,10 +761,10 @@ export class LocalStore {
       method,
       action,
       status: 'PENDING',
-      user_code: user_code || null,
+      user_code: null,
       user_name: null,
       failure_reason: null,
-      details: details || {},
+      details: redactLogDetails(details || {}),
       created_at: now,
       updated_at: now,
       expires_at: new Date(Date.now() + timeout).toISOString(),
@@ -795,10 +798,10 @@ export class LocalStore {
     const results = {
       status,
       asset_id: patch.asset_id !== undefined ? patch.asset_id : existing.asset_id,
-      user_code: patch.user_code !== undefined ? patch.user_code : existing.user_code,
+      user_code: null,
       user_name: patch.user_name !== undefined ? patch.user_name : existing.user_name,
       failure_reason: patch.failure_reason !== undefined ? patch.failure_reason : existing.failure_reason,
-      details: patch.details !== undefined ? patch.details : existing.details,
+      details: redactLogDetails(patch.details !== undefined ? patch.details : existing.details),
       completed_at: patch.completed_at !== undefined ? patch.completed_at : (terminal ? (existing.completed_at || now) : null)
     };
     this.db.run(`
@@ -817,7 +820,7 @@ export class LocalStore {
       if (status && scan.status !== status) return false;
       if (action && scan.action !== action) return false;
       if (q) {
-        const hay = [scan.identifier, scan.expected_identifier, scan.user_code, scan.user_name, scan.status, scan.method, scan.action].join(' ').toLowerCase();
+        const hay = [scan.identifier, scan.expected_identifier, scan.user_name, scan.status, scan.method, scan.action].join(' ').toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -852,10 +855,10 @@ export class LocalStore {
       asset_id: asset?.id || null,
       asset_snapshot: snapshot ? JSON.stringify(snapshot) : null,
       user_id: user?.id || null,
-      user_code: user?.user_code || null,
+      user_code: null,
       user_name: user?.name || (action === 'VERIFIED_PRESENT' ? 'Direct scan' : null),
       method: method || null,
-      details: JSON.stringify(details || {}),
+      details: JSON.stringify(redactLogDetails(details || {})),
       scan_id: scanId || null
     };
     this.db.run(`
@@ -884,7 +887,7 @@ export class LocalStore {
     if (!q) return rows;
     return rows.filter((row) => {
       const hay = [
-        row.action, row.user_code, row.user_name, row.method,
+        row.action, row.user_name, row.method,
         row.asset_snapshot?.serial_number, row.asset_snapshot?.brand,
         row.asset_snapshot?.model, JSON.stringify(row.details)
       ].join(' ').toLowerCase();
@@ -896,12 +899,20 @@ export class LocalStore {
     assetId, action, method = 'MANUAL', identifier = '', expectedIdentifier = null,
     userCode = '', scanId = null, autoVerify = false, details = {}
   }) {
-    const needsUserLookup = !autoVerify || Boolean(userCode);
-    const userMap = needsUserLookup ? await this.loadActiveUserMap() : null;
-    const findUser = (code) => {
-      const key = String(code ?? '').trim().toLowerCase();
-      return key && userMap ? (userMap.get(key) || null) : null;
-    };
+    const candidateCode = String(userCode ?? '').trim();
+    const needsUserLookup = !autoVerify || Boolean(candidateCode);
+    let resolvedUser = null;
+    if (needsUserLookup && candidateCode) {
+      const activeUsers = await this.loadActiveUsers();
+      const needsHash = activeUsers.some((user) => isHashedUserCode(user.user_code));
+      const hashedCandidate = needsHash ? `${USER_CODE_HASH_PREFIX}${await hashUserCode(candidateCode)}` : '';
+      const match = activeUsers.find((user) => {
+        if (isHashedUserCode(user.user_code)) return user.user_code === hashedCandidate;
+        return String(user.user_code ?? '').trim().toLowerCase() === candidateCode.toLowerCase();
+      });
+      if (match) resolvedUser = { ...match, user_code: candidateCode };
+    }
+    const findUser = (code) => (String(code ?? '').trim() === candidateCode ? resolvedUser : null);
     const result = this.db.transaction(() => {
       const asset = this.getAsset(assetId);
       if (!asset) throw new StoreError('Asset not found.', 'NOT_FOUND', 404);
@@ -929,12 +940,12 @@ export class LocalStore {
         user = findUser(userCode);
         if (!user) {
           this.db.run(
-            "UPDATE scan_events SET status = 'UNAUTHORIZED_ATTEMPT', asset_id = ?, user_code = ?, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
-            [assetId, userCode || null, 'Invalid or inactive user code.', now, now, scan.id]
+            "UPDATE scan_events SET status = 'UNAUTHORIZED_ATTEMPT', asset_id = ?, user_code = NULL, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+            [assetId, 'Invalid or inactive user code.', now, now, scan.id]
           );
           this.insertAudit({
             action: 'UNAUTHORIZED_ATTEMPT', asset, user: null, method,
-            details: { attempted_user_code: userCode || '', requested_action: action, scan_status: 'UNAUTHORIZED_ATTEMPT' },
+            details: { attempted_user_code: userCode ? '[redacted]' : '', requested_action: action, scan_status: 'UNAUTHORIZED_ATTEMPT' },
             scanId: scan.id
           });
           return { error: new StoreError('User code is not authorized or is inactive.', 'UNAUTHORIZED', 401) };
@@ -949,8 +960,8 @@ export class LocalStore {
         update = computeActionUpdate(asset, action, { method, user, now });
       } catch (error) {
         this.db.run(
-          "UPDATE scan_events SET status = 'UNFINISHED', asset_id = ?, user_code = ?, user_name = ?, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
-          [assetId, user.user_code || null, user.name || null, error.message, now, now, scan.id]
+          "UPDATE scan_events SET status = 'UNFINISHED', asset_id = ?, user_code = NULL, user_name = ?, failure_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+          [assetId, user.name || null, error.message, now, now, scan.id]
         );
         return { error };
       }
@@ -971,11 +982,11 @@ export class LocalStore {
       ]);
 
       this.db.run(`
-        UPDATE scan_events SET status = 'COMPLETED', asset_id = ?, user_code = ?, user_name = ?,
+        UPDATE scan_events SET status = 'COMPLETED', asset_id = ?, user_code = NULL, user_name = ?,
           failure_reason = NULL, details = ?, updated_at = ?, completed_at = ? WHERE id = ?
       `, [
-        assetId, user.user_code || null, user.name || null,
-        JSON.stringify({ ...(scan.details || {}), ...details, status_before: asset.status, status_after: update.patch.status ?? asset.status }),
+        assetId, user.name || null,
+        JSON.stringify(redactLogDetails({ ...(scan.details || {}), ...details, status_before: asset.status, status_after: update.patch.status ?? asset.status })),
         now, now, scan.id
       ]);
 
@@ -997,7 +1008,7 @@ export class LocalStore {
 
       return {
         asset: updatedAsset,
-        user: user.id ? user : null,
+        user: user.id ? { ...user, user_code: null } : null,
         scan: this.getScan(scan.id),
         audit
       };
@@ -1180,8 +1191,237 @@ export class LocalStore {
     return result;
   }
 
+  _upsertRemoteAssetsSync(assets, replace = false) {
+    const existingRows = this.db.all('SELECT id, CASE WHEN photo_blob IS NOT NULL THEN 1 ELSE 0 END AS has_blob, photo_mime, updated_at FROM assets');
+    const existingById = new Map(existingRows.map((row) => [row.id, row]));
+    if (replace) {
+      const keep = new Set(assets.map((asset) => asset?.id).filter(Boolean));
+      for (const row of existingRows) {
+        if (!keep.has(row.id)) this.db.run('DELETE FROM assets WHERE id = ?', [row.id]);
+      }
+    }
+    for (const asset of assets) {
+      if (!asset?.id) continue;
+      const existing = existingById.get(asset.id);
+      const serverHasPhoto = Boolean(asset.has_photo);
+      const keepBlob = Boolean(existing?.has_blob && serverHasPhoto);
+      const photoMime = serverHasPhoto ? (asset.photo_mime || existing?.photo_mime || 'image/jpeg') : null;
+      const custom = asset.custom_fields && typeof asset.custom_fields === 'object'
+        ? asset.custom_fields
+        : parseJson(asset.custom_fields, {});
+      this.db.run(`
+        INSERT INTO assets (
+          id, serial_number, nfc_uid, brand, model, category, location, status,
+          checked_out_by, checked_out_at, purchase_date, description, custom_fields,
+          photo_blob, photo_mime, last_verified_at, last_verified_by, last_verified_method,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          serial_number = excluded.serial_number,
+          nfc_uid = excluded.nfc_uid,
+          brand = excluded.brand,
+          model = excluded.model,
+          category = excluded.category,
+          location = excluded.location,
+          status = excluded.status,
+          checked_out_by = excluded.checked_out_by,
+          checked_out_at = excluded.checked_out_at,
+          purchase_date = excluded.purchase_date,
+          description = excluded.description,
+          custom_fields = excluded.custom_fields,
+          photo_mime = excluded.photo_mime,
+          photo_blob = CASE WHEN ? = 1 THEN assets.photo_blob ELSE NULL END,
+          last_verified_at = excluded.last_verified_at,
+          last_verified_by = excluded.last_verified_by,
+          last_verified_method = excluded.last_verified_method,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+      `, [
+        asset.id, asset.serial_number || '', normalizeNfcUid(asset.nfc_uid), asset.brand || '', asset.model || '',
+        asset.category || '', asset.location || '', asset.status || 'AVAILABLE',
+        asset.checked_out_by ?? null, asset.checked_out_at ?? null, asset.purchase_date || '', asset.description || '',
+        JSON.stringify(custom), null, photoMime, asset.last_verified_at ?? null, asset.last_verified_by ?? null,
+        asset.last_verified_method ?? null, asset.created_at || nowIso(), asset.updated_at || asset.created_at || nowIso(),
+        keepBlob ? 1 : 0
+      ]);
+    }
+  }
+
+  upsertRemoteAssets(assets, { replace = false } = {}) {
+    const list = Array.isArray(assets) ? assets : [];
+    this.db.transaction(() => this._upsertRemoteAssetsSync(list, replace));
+    this.schedulePersist();
+    return true;
+  }
+
+  _upsertRemoteScansSync(scans) {
+    for (const scan of scans) {
+      if (!scan?.id) continue;
+      const details = redactLogDetails(scan.details && typeof scan.details === 'object' ? scan.details : parseJson(scan.details, {}));
+      this.db.run(`
+        INSERT INTO scan_events (
+          id, asset_id, identifier, expected_identifier, method, action, status,
+          user_code, user_name, failure_reason, details, created_at, updated_at, expires_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          asset_id = excluded.asset_id,
+          identifier = excluded.identifier,
+          expected_identifier = excluded.expected_identifier,
+          method = excluded.method,
+          action = excluded.action,
+          status = excluded.status,
+          user_code = excluded.user_code,
+          user_name = excluded.user_name,
+          failure_reason = excluded.failure_reason,
+          details = excluded.details,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          expires_at = excluded.expires_at,
+          completed_at = excluded.completed_at
+      `, [
+        scan.id, scan.asset_id ?? null, scan.identifier || '', scan.expected_identifier ?? null,
+        scan.method || 'MANUAL', scan.action || 'LOOKUP', scan.status || 'PENDING',
+        null, scan.user_name ?? null, scan.failure_reason ?? null, JSON.stringify(details),
+        scan.created_at || nowIso(), scan.updated_at || scan.created_at || nowIso(),
+        scan.expires_at || nowIso(), scan.completed_at ?? null
+      ]);
+    }
+  }
+
+  upsertRemoteScans(scans) {
+    const list = Array.isArray(scans) ? scans : [];
+    this.db.transaction(() => this._upsertRemoteScansSync(list));
+    this.schedulePersist();
+    return true;
+  }
+
+  _upsertRemoteAuditsSync(audits) {
+    for (const audit of audits) {
+      if (!audit?.id) continue;
+      const details = redactLogDetails(audit.details && typeof audit.details === 'object' ? audit.details : parseJson(audit.details, {}));
+      let snapshot = audit.asset_snapshot;
+      if (snapshot && typeof snapshot === 'object') snapshot = JSON.stringify(snapshot);
+      else snapshot = snapshot ?? null;
+      this.db.run(`
+        INSERT INTO audit_logs (
+          id, created_at, action, asset_id, asset_snapshot, user_id, user_code,
+          user_name, method, details, scan_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          created_at = excluded.created_at,
+          action = excluded.action,
+          asset_id = excluded.asset_id,
+          asset_snapshot = excluded.asset_snapshot,
+          user_id = excluded.user_id,
+          user_code = excluded.user_code,
+          user_name = excluded.user_name,
+          method = excluded.method,
+          details = excluded.details,
+          scan_id = excluded.scan_id
+      `, [
+        audit.id, audit.created_at || nowIso(), audit.action || 'EVENT', audit.asset_id ?? null,
+        snapshot, audit.user_id ?? null, null, audit.user_name ?? null,
+        audit.method ?? null, JSON.stringify(details), audit.scan_id ?? null
+      ]);
+    }
+  }
+
+  upsertRemoteAudits(audits) {
+    const list = Array.isArray(audits) ? audits : [];
+    this.db.transaction(() => this._upsertRemoteAuditsSync(list));
+    this.schedulePersist();
+    return true;
+  }
+
+  async applyRemoteSnapshot(snapshot = {}) {
+    const data = snapshot && typeof snapshot === 'object' ? snapshot : {};
+    let preparedUsers = null;
+    if (Array.isArray(data.users)) {
+      const existingRows = this.db.all('SELECT id, user_code FROM authorized_users');
+      const existingById = new Map(existingRows.map((row) => [row.id, row.user_code]));
+      preparedUsers = [];
+      for (const user of data.users) {
+        if (!user?.id) continue;
+        let storedCode = user.user_code != null ? String(user.user_code).trim() : '';
+        if (!storedCode) {
+          const hash = user.code_hash || user.codeHash || '';
+          const current = existingById.get(user.id);
+          if (current && !isHashedUserCode(current) && !isEncryptedValue(current)) {
+            const currentHash = `${USER_CODE_HASH_PREFIX}${await hashUserCode(current)}`;
+            storedCode = currentHash === hash ? current : hash;
+          } else {
+            storedCode = hash;
+          }
+        }
+        preparedUsers.push({
+          ...user,
+          stored_code: storedCode
+        });
+      }
+    }
+    this.db.transaction(() => {
+      if (data.settings && typeof data.settings === 'object') {
+        const allowed = ['appName', 'scanTimeoutMs', 'catalogView', 'adminIdleLockMs', 'seededSampleData'];
+        for (const key of allowed) {
+          if (data.settings[key] !== undefined) {
+            this.settings[key] = data.settings[key];
+            this.db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, JSON.stringify(data.settings[key])]);
+          }
+        }
+      }
+      if (Array.isArray(data.assets)) this._upsertRemoteAssetsSync(data.assets, true);
+      if (preparedUsers) {
+        this.db.run('DELETE FROM authorized_users');
+        for (const user of preparedUsers) {
+          this.db.run(
+            'INSERT INTO authorized_users (id, user_code, name, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              user.id, user.stored_code, user.name || '', user.active === false || user.active === 0 ? 0 : 1,
+              user.created_at || nowIso(), user.updated_at || user.created_at || nowIso()
+            ]
+          );
+        }
+      }
+      if (Array.isArray(data.templates)) {
+        this.db.run('DELETE FROM templates');
+        for (const tpl of data.templates) {
+          if (!tpl?.id) continue;
+          const fields = Array.isArray(tpl.fields) ? tpl.fields : parseJson(tpl.fields_json, []);
+          this.db.run(
+            'INSERT INTO templates (id, name, category, fields_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              tpl.id, tpl.name || '', tpl.category || '', JSON.stringify(fields),
+              tpl.created_at || nowIso(), tpl.updated_at || tpl.created_at || nowIso()
+            ]
+          );
+        }
+      }
+      if (Array.isArray(data.scan_events)) {
+        this.db.run('DELETE FROM scan_events');
+        this._upsertRemoteScansSync(data.scan_events);
+      }
+      if (Array.isArray(data.audit_logs)) {
+        this.db.run('DELETE FROM audit_logs');
+        this._upsertRemoteAuditsSync(data.audit_logs);
+      }
+    });
+    await this.persistNow();
+    return true;
+  }
+
+  cacheAssetPhoto(id, bytes, mime = 'image/jpeg') {
+    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    this.db.run('UPDATE assets SET photo_blob = ?, photo_mime = ? WHERE id = ?', [data, mime, id]);
+    this.schedulePersist();
+    return this.getAssetPhoto(id);
+  }
+
   async dispose() {
-    if (this.persistTimer) clearTimeout(this.persistTimer);
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      try { await this.persistNow(); } catch { /* ignore */ }
+    }
     try { await this.persistChain; } catch { /* ignore */ }
     if (this.db) this.db.close();
   }

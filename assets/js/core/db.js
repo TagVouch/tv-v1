@@ -1,4 +1,4 @@
-import { SCHEMA_SQL, SCHEMA_VERSION, defaultSettings } from './schema.js';
+import { SCHEMA_SQL, SCHEMA_VERSION, defaultSettings, parseJson, redactLogDetails } from './schema.js';
 
 let sqlEnginePromise = null;
 
@@ -64,8 +64,26 @@ export class SqlDatabase {
     }
     if (version < 2) this.backfillCheckoutHolders();
     if (version < 3) this.rebuildAssetsTableForV3();
+    this.redactLogCredentials();
     if (version < SCHEMA_VERSION) {
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+    }
+  }
+
+  redactLogCredentials() {
+    this.run('UPDATE scan_events SET user_code = NULL WHERE user_code IS NOT NULL');
+    this.run('UPDATE audit_logs SET user_code = NULL WHERE user_code IS NOT NULL');
+    for (const table of ['scan_events', 'audit_logs']) {
+      const rows = this.all(
+        `SELECT id, details FROM ${table} WHERE details LIKE '%attempted_user_code%' OR details LIKE '%user_code%' OR details LIKE '%userCode%'`
+      );
+      for (const row of rows) {
+        const details = parseJson(row.details, {});
+        const clean = redactLogDetails(details);
+        if (JSON.stringify(clean) !== JSON.stringify(details)) {
+          this.run(`UPDATE ${table} SET details = ? WHERE id = ?`, [JSON.stringify(clean), row.id]);
+        }
+      }
     }
   }
 
