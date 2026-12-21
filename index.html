@@ -9,8 +9,45 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="TagVouch">
-  <meta name="description" content="TagVouch — scan, verify, and track physical inventory with NFC, barcode, and keyboard-wedge readers.">
-  <title>TagVouch Inventory</title>
+  <meta name="robots" content="index, follow">
+  <meta name="description" content="Offline-first inventory tracking PWA. Scan assets with NFC tags, barcodes, or a keyboard wedge and prove physical presence on check-in and check-out.">
+  <title>TagVouch — Offline NFC and Barcode Inventory Tracking</title>
+  <link rel="canonical" href="https://tagvouch.4n6post.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="TagVouch">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="TagVouch — Offline NFC and Barcode Inventory Tracking">
+  <meta property="og:description" content="Offline-first inventory tracking PWA with NFC, barcode, and keyboard-wedge scanning plus physical-presence proof for check-in and check-out.">
+  <meta property="og:url" content="https://tagvouch.4n6post.com/">
+  <meta property="og:image" content="https://tagvouch.4n6post.com/assets/icons/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="TagVouch logo — offline NFC and barcode inventory tracking">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="TagVouch — Offline NFC and Barcode Inventory Tracking">
+  <meta name="twitter:description" content="Offline-first inventory tracking PWA with NFC, barcode, and keyboard-wedge scanning plus physical-presence proof for check-in and check-out.">
+  <meta name="twitter:image" content="https://tagvouch.4n6post.com/assets/icons/og-image.png">
+  <meta name="twitter:image:alt" content="TagVouch logo — offline NFC and barcode inventory tracking">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "TagVouch",
+    "url": "https://tagvouch.4n6post.com/",
+    "description": "Offline-first inventory tracking PWA with NFC, barcode, and keyboard-wedge scanning plus physical-presence verification for check-in and check-out.",
+    "applicationCategory": "BusinessApplication",
+    "operatingSystem": "Any (browser)",
+    "browserRequirements": "Requires JavaScript and WebAssembly",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "codeRepository": "https://github.com/jonesckevin/TagVouch"
+  }
+  </script>
   <script>
     (function () {
       try {
@@ -71,10 +108,33 @@
   </svg>
 
   <div id="app">
-    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;color:var(--color-text-secondary)">
-      <svg width="56" height="56"><use href="#tv-logo"></use></svg>
-      <div style="font-weight:600">Loading TagVouch…</div>
-    </div>
+    <main class="landing">
+      <div class="landing-hero">
+        <svg class="landing-mark" width="64" height="64" aria-hidden="true"><use href="#tv-logo"></use></svg>
+        <p class="landing-eyebrow">Offline-first inventory PWA</p>
+        <h1>TagVouch — offline NFC and barcode inventory tracking</h1>
+        <p class="landing-lead">Scan, verify, and track physical assets with NFC tags, camera barcodes, or a keyboard-wedge scanner — and prove each item is physically present before every check-in or check-out.</p>
+        <p class="landing-status" role="status">Loading TagVouch…</p>
+      </div>
+      <section class="landing-section" aria-labelledby="landing-features-title">
+        <h2 id="landing-features-title">Inventory tracking with physical-presence proof</h2>
+        <p>TagVouch is a self-hostable inventory tracker for teams that hand equipment, tools, and stock in and out. It installs as a progressive web app and keeps working offline in the browser.</p>
+        <ul class="landing-features">
+          <li><strong>NFC, camera, and wedge scanning.</strong> Read and write NFC tag payloads, scan barcodes and QR codes with the camera, or use any USB or Bluetooth keyboard-wedge reader.</li>
+          <li><strong>Proof It's There verification.</strong> Check Out, Check In, and Verify actions require a fresh scan of the matching asset plus an authorized user code before they commit.</li>
+          <li><strong>Offline-first storage.</strong> Keep data in the browser with SQLite (sql.js and IndexedDB), or connect to a self-hosted Flask + SQLite server to share one inventory across devices.</li>
+          <li><strong>Catalog, photos, and audit history.</strong> Organize assets by category and location, attach photos and custom fields, and review scan and audit logs with the signed-out holder.</li>
+          <li><strong>Backups you control.</strong> Export and restore SQLite backups, CSV and JSON catalogs, and log archives — no third-party account required.</li>
+        </ul>
+      </section>
+      <section class="landing-section" aria-labelledby="landing-jumpstart-title">
+        <h2 id="landing-jumpstart-title">Jump in</h2>
+        <p>Use the app in any modern browser, or follow the setup in the <a href="https://github.com/jonesckevin/TagVouch" rel="noopener noreferrer">TagVouch source repository</a> to run it locally or self-host the server. TagVouch is free, open-source software licensed under GPL-3.0 — JavaScript and WebAssembly are required.</p>
+        <noscript>
+          <p>JavaScript is disabled in this browser. Enable JavaScript and WebAssembly to scan, verify, and track inventory.</p>
+        </noscript>
+      </section>
+    </main>
   </div>
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
