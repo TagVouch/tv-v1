@@ -1,4 +1,5 @@
-const CACHE_VERSION = 'tagvouch-v22';
+// Keep in sync with APP_SHELL_VERSION in assets/js/main.js.
+const CACHE_VERSION = 'tagvouch-v33';
 const APP_SHELL = [
   './',
   './index.html',
@@ -37,12 +38,20 @@ const APP_SHELL = [
   './assets/js/core/storage-manager.js'
 ];
 
+async function cacheAppShell() {
+  const cache = await caches.open(CACHE_VERSION);
+  await Promise.all(APP_SHELL.map(async (path) => {
+    const canonicalUrl = new URL(path, self.registration.scope);
+    const freshUrl = new URL(canonicalUrl);
+    freshUrl.searchParams.set('v', CACHE_VERSION);
+    const response = await fetch(freshUrl.href, { cache: 'reload' });
+    if (!response.ok) throw new Error(`Failed to cache ${path}: ${response.status}`);
+    await cache.put(canonicalUrl.href, response);
+  }));
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_VERSION)
-      .then((cache) => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil(cacheAppShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -61,10 +70,23 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  if (self.location.hostname === 'tagvouch.4n6post.com'
+    && (url.pathname === '/api' || url.pathname.startsWith('/api/'))) {
+    event.respondWith(new Response(JSON.stringify({
+      code: 'STATIC_SITE',
+      error: 'TagVouch Pages is a static PWA and does not provide API endpoints.'
+    }), {
+      status: 404,
+      statusText: 'Not Found',
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+    }));
+    return;
+  }
+
+  if (request.method !== 'GET') return;
 
   if (request.mode === 'navigate') {
     event.respondWith(

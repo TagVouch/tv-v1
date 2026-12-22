@@ -60,10 +60,14 @@ let staleScanTimer = null;
 let activeModalCleanup = null;
 let pinLockTimer = null;
 let pinLockUntil = 0;
+let externalScanTimer = null;
+const processedExternalScans = new Set();
 
 const ROLE_KEY = 'tagvouch.rememberRole';
 const THEME_KEY = 'tagvouch.theme';
 const UPDATE_CHECK_KEY = 'tagvouch.updateChecked';
+// Keep in sync with CACHE_VERSION in sw.js; the query string bypasses stale CDN copies of sw.js.
+const APP_SHELL_VERSION = 'tagvouch-v33';
 const AMAZON_AFFILIATE_TAG = 'jonesckevin-20';
 
 function amazonTagSearchUrl(capacityId = state.writer?.capacity) {
@@ -170,29 +174,6 @@ function navigate(hash) {
 
 function applyManifest(appName) {
   try {
-    const base = new URL('./', location.href).href;
-    const manifest = {
-      name: appName || 'TagVouch Inventory',
-      short_name: 'TagVouch',
-      description: 'Scan, verify, and track physical inventory with NFC, barcode, and keyboard-wedge readers.',
-      start_url: location.href.split('#')[0],
-      scope: base,
-      display: 'standalone',
-      orientation: 'any',
-      background_color: currentTheme() === 'dark' ? '#0b1220' : '#f8fafc',
-      theme_color: currentTheme() === 'dark' ? '#0b1220' : '#4f46e5',
-      categories: ['productivity', 'utilities', 'business'],
-      icons: [
-        { src: new URL('assets/icons/logo.svg', base).href, sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
-        { src: new URL('assets/icons/icon-192.png', base).href, sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: new URL('assets/icons/icon-512.png', base).href, sizes: '512x512', type: 'image/png', purpose: 'any' },
-        { src: new URL('assets/icons/icon-maskable-512.png', base).href, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
-      ]
-    };
-    const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
-    const url = URL.createObjectURL(blob);
-    const link = qs('link[rel="manifest"]');
-    if (link) link.href = url;
     document.title = appName || 'TagVouch Inventory';
   } catch { /* static manifest remains usable */ }
 }
@@ -210,7 +191,7 @@ async function registerServiceWorker() {
       reloading = true;
       window.location.reload();
     });
-    const registration = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+    const registration = await navigator.serviceWorker.register(`./sw.js?v=${encodeURIComponent(APP_SHELL_VERSION)}`, { updateViaCache: 'none' });
     if (alreadyChecked) return;
     try { sessionStorage.setItem(UPDATE_CHECK_KEY, '1'); } catch { /* ignore */ }
     const requestActivation = () => {
@@ -236,6 +217,10 @@ async function registerServiceWorker() {
   } catch { /* PWA install may still be available */ }
 }
 
+function isStandaloneDisplay() {
+  return Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
+}
+
 function bindInstallPrompt() {
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
@@ -251,7 +236,29 @@ function bindInstallPrompt() {
 
 function updateInstallButton() {
   const btn = qs('#install-app-btn');
-  if (btn) btn.hidden = !state.installPrompt;
+  if (!btn) return;
+  btn.hidden = isStandaloneDisplay();
+  btn.title = state.installPrompt
+    ? 'Install TagVouch as an app'
+    : 'Open the browser menu and choose Install or Apps';
+}
+
+function showInstallHelp() {
+  openModal({
+    title: 'Install TagVouch',
+    size: 'sm',
+    body: `
+      <div class="panel mb-3"><div class="panel-body">
+        <p class="mb-3">TagVouch can be installed as an app for a separate window, offline use, and quick launching.</p>
+        <div class="form-label">Microsoft Edge</div>
+        <p class="small mb-3">Open <strong>Settings and more (...) → Apps → Install TagVouch</strong>, or use the install icon in the address bar.</p>
+        <div class="form-label">Google Chrome</div>
+        <p class="small mb-3">Open <strong>Customize and control (...) → Cast, save, and share → Install TagVouch</strong>, or use the install icon in the address bar.</p>
+        <p class="small muted">Installation requires HTTPS or localhost and PWA criteria to be satisfied. Plain HTTP LAN addresses cannot be installed.</p>
+      </div></div>
+    `,
+    footer: '<button type="button" class="btn btn-primary" data-action="close-modal">Close</button>'
+  });
 }
 
 function storagePillHtml() {
@@ -596,7 +603,7 @@ function renderHeader() {
         <div class="header-actions">
           ${themeToggleHtml(true)}
           ${locked ? `<button type="button" class="icon-btn" data-action="admin-lock" title="Lock admin view">${icon('lock', 16)}</button>` : ''}
-          <button type="button" id="install-app-btn" class="icon-btn install-btn" data-action="install-app" ${state.installPrompt ? '' : 'hidden'} title="Install TagVouch as an app">${icon('install', 16)}<span class="btn-label">Install App</span></button>
+          ${isStandaloneDisplay() ? '' : `<button type="button" id="install-app-btn" class="icon-btn install-btn" data-action="install-app" title="Install TagVouch as an app">${icon('install', 16)}<span class="btn-label">Install App</span></button>`}
           <button type="button" class="btn btn-outline btn-sm" data-action="open-role-screen" title="Switch Role" aria-label="Switch Role">${icon('users', 14)} <span class="btn-label">Switch Role</span></button>
           <button type="button" class="btn btn-primary btn-sm" data-action="open-scanner">${icon('scan', 15)} <span class="btn-label">Scan</span></button>
         </div>
@@ -2455,6 +2462,37 @@ function scheduleStaleScanSweep() {
   }, 30000);
 }
 
+function scheduleExternalScanPolling() {
+  if (externalScanTimer) clearInterval(externalScanTimer);
+  externalScanTimer = null;
+  if (typeof state.store?.listPendingScans !== 'function') return;
+
+  const poll = async () => {
+    try {
+      const scans = await state.store.listPendingScans();
+      for (const scan of scans) {
+        if (!scan?.id || processedExternalScans.has(scan.id)) continue;
+        if (scan.details?.direct_scan) continue;
+        const identifier = String(scan.identifier || scan.expected_identifier || '').trim();
+        if (!identifier) continue;
+
+        processedExternalScans.add(scan.id);
+        await state.store.updateScan(scan.id, {
+          status: 'COMPLETED',
+          details: { ...scan.details, external_wifi_scan: true, delivered_to_pwa: true }
+        }).catch(() => {});
+        toast(`Wi-Fi scan received: ${identifier}`, 'info');
+        startDirectScanFromValue(identifier, 'NFC');
+      }
+    } catch {
+      // The remote server may be temporarily offline; the next poll retries.
+    }
+  };
+
+  poll();
+  externalScanTimer = setInterval(poll, 1000);
+}
+
 function resetIdleTimer() {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = null;
@@ -2854,6 +2892,7 @@ async function attachStore(store, { showRole = false } = {}) {
   state.filters.view = state.settings.catalogView || 'grid';
   applyManifest(state.settings.appName);
   scheduleStaleScanSweep();
+  scheduleExternalScanPolling();
   const route = parseRoute();
   state.view = route.view;
   state.clientTab = route.clientTab;
@@ -3238,9 +3277,20 @@ async function handleAction(action, target, event) {
       break;
     }
     case 'install-app': {
-      if (!state.installPrompt) break;
-      state.installPrompt.prompt();
-      try { await state.installPrompt.userChoice; } finally { state.installPrompt = null; updateInstallButton(); }
+      const promptEvent = state.installPrompt;
+      if (!promptEvent) {
+        showInstallHelp();
+        break;
+      }
+      state.installPrompt = null;
+      updateInstallButton();
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice?.outcome === 'dismissed') toast('Installation dismissed. You can install later from the browser menu.', 'info');
+      } catch {
+        showInstallHelp();
+      }
       break;
     }
     case 'retry-boot': await boot(); break;

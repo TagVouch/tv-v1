@@ -19,6 +19,14 @@ function isNetworkError(error) {
   return error?.code === 'NETWORK' || error?.status === 0;
 }
 
+function isStaticPagesHost(baseUrl) {
+  try {
+    return new URL(trimSlash(baseUrl)).hostname.toLowerCase() === 'tagvouch.4n6post.com';
+  } catch {
+    return false;
+  }
+}
+
 export class RemoteStore {
   constructor({ baseUrl, apiKey }) {
     this.mode = 'remote';
@@ -52,6 +60,13 @@ export class RemoteStore {
   }
 
   async request(path, { method = 'GET', body, headers = {}, raw = false, admin = false, signal, timeoutMs = 20000, probe = false } = {}) {
+    if (isStaticPagesHost(this.baseUrl)) {
+      throw new StoreError(
+        'tagvouch.4n6post.com is static and does not provide TagVouch API endpoints.',
+        'STATIC_PAGES_HOST',
+        400
+      );
+    }
     const finalHeaders = { 'X-API-Key': this.apiKey, ...headers };
     if (admin && this.adminToken) finalHeaders['X-Admin-Token'] = this.adminToken;
     let payload = body;
@@ -140,6 +155,13 @@ export class RemoteStore {
   }
 
   async init() {
+    if (isStaticPagesHost(this.baseUrl)) {
+      throw new StoreError(
+        'tagvouch.4n6post.com is the static TagVouch website, not an API server. Configure the LAN/HTTPS URL of a running TagVouch server instead.',
+        'STATIC_PAGES_HOST',
+        400
+      );
+    }
     this.mirror = new LocalStore({ idbName: mirrorDbName(this.baseUrl), mode: 'mirror' });
     await this.mirror.init();
     this.queue = await loadOutbox(this.baseUrl);
@@ -919,6 +941,11 @@ export class RemoteStore {
     const scan = this.mirror.createScan(payload);
     await this._enqueue('scan.create', { scan });
     return scan;
+  }
+
+  async listPendingScans() {
+    const data = await this.request('/api/scans/pending?limit=20');
+    return data.scans || [];
   }
 
   async getScan(id) {

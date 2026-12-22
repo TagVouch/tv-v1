@@ -1,6 +1,7 @@
 {
   "name": "TagVouch Inventory",
   "short_name": "TagVouch",
+  "id": "./",
   "description": "Scan, verify, and track physical inventory with NFC, barcode, and keyboard-wedge readers.",
   "start_url": "./",
   "scope": "./",
