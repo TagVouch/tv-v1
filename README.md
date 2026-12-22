@@ -1,4 +1,4 @@
-# TagVouch — GitHub Pages build
+# TagVouch – GitHub Pages build
 
 Static, installable deployment of [TagVouch](https://github.com/jonesckevin/TagVouch), an offline-first inventory tracking PWA with NFC, barcode, and keyboard-wedge scanning plus physical-presence verification.
 

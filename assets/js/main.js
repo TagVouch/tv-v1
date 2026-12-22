@@ -297,8 +297,8 @@ function offlineBannerHtml() {
   } else if (offline) {
     bannerClass = 'warning';
     message = pending
-      ? `Offline — ${pending} change${pending === 1 ? '' : 's'} queued. Scans and edits work locally and sync automatically when the server is reachable.`
-      : `Offline — showing cached inventory${info.lastSyncAt ? ` from ${formatDateTime(info.lastSyncAt)}` : ''}. Scans and edits work locally and sync automatically when the server is reachable.`;
+      ? `Offline – ${pending} change${pending === 1 ? '' : 's'} queued. Scans and edits work locally and sync automatically when the server is reachable.`
+      : `Offline – showing cached inventory${info.lastSyncAt ? ` from ${formatDateTime(info.lastSyncAt)}` : ''}. Scans and edits work locally and sync automatically when the server is reachable.`;
   } else if (pending) {
     message = `${pending} change${pending === 1 ? '' : 's'} waiting to sync.`;
   }
@@ -348,9 +348,9 @@ async function syncRemoteNow({ manual = false } = {}) {
   }
   if (manual) {
     if (info.pending) {
-      toast(`Still ${info.pending} change${info.pending === 1 ? '' : 's'} queued${info.syncError ? ` — ${info.syncError}` : '.'}`, 'warning', 5000);
+      toast(`Still ${info.pending} change${info.pending === 1 ? '' : 's'} queued${info.syncError ? ` – ${info.syncError}` : '.'}`, 'warning', 5000);
     } else if (info.sync === 'offline') {
-      toast('Still offline — changes remain saved on this device.', 'warning');
+      toast('Still offline – changes remain saved on this device.', 'warning');
     } else {
       toast('Synced with server.', 'success');
     }
@@ -449,7 +449,7 @@ function duplicateFieldsLabel(info) {
 function duplicateBadgesHtml(asset) {
   const info = state.duplicateInfo?.get(asset.id);
   if (!info) return '';
-  return `<span class="badge badge-danger duplicate-flag" title="Another item uses the same scannable value. Edit this item to make it unique.">${icon('warning', 11)} Duplicate ${esc(duplicateFieldsLabel(info))} — fix needed</span>`;
+  return `<span class="badge badge-danger duplicate-flag" title="Another item uses the same scannable value. Edit this item to make it unique.">${icon('warning', 11)} Duplicate ${esc(duplicateFieldsLabel(info))} – fix needed</span>`;
 }
 
 function assetItemClass(asset, baseClass) {
@@ -462,7 +462,7 @@ function assetItemClass(asset, baseClass) {
 function duplicateBannerHtml() {
   const count = state.duplicateInfo?.size || 0;
   if (!count) return '';
-  return `<div class="scan-banner danger duplicate-banner">${icon('warning', 18)} <span><strong>Duplicate scannable fields need fixing:</strong> ${count} item${count === 1 ? '' : 's'} share a serial number or NFC UID. Scanning those values is ambiguous — edit the highlighted item${count === 1 ? '' : 's'} to make them unique.</span></div>`;
+  return `<div class="scan-banner danger duplicate-banner">${icon('warning', 18)} <span><strong>Duplicate scannable fields need fixing:</strong> ${count} item${count === 1 ? '' : 's'} share a serial number or NFC UID. Scanning those values is ambiguous – edit the highlighted item${count === 1 ? '' : 's'} to make them unique.</span></div>`;
 }
 
 function scrollToHighlightedAsset() {
@@ -637,7 +637,7 @@ function renderScanStationView() {
       <section class="panel hero-scan station-hero">
         <div class="hero-head">
           <div>
-            <h2>Scan Station — Check In / Check Out ${infoTip("Focused scanning for signing items in and out. After a scan, TagVouch checks the item out when available or checks it in when signed out — then asks for the user code.")}</h2>
+            <h2>Scan Station – Check In / Check Out ${infoTip("Focused scanning for signing items in and out. After a scan, TagVouch checks the item out when available or checks it in when signed out – then asks for the user code.")}</h2>
           </div>
           <button type="button" class="btn btn-sm btn-ghost" data-action="open-scanner">${icon('scan', 14)} All scan options</button>
         </div>
@@ -655,7 +655,7 @@ function renderScanStationView() {
         <div class="panel-body flex items-center gap-3 wrap">
           <div class="station-result-icon">${icon('check', 20)}</div>
           <div class="grow">
-            <div class="station-result-title">${esc(actionLabel(last.action))} complete — <span class="mono">${esc(last.serial)}</span></div>
+            <div class="station-result-title">${esc(actionLabel(last.action))} complete – <span class="mono">${esc(last.serial)}</span></div>
             <div class="small muted">${last.name ? `Authorized by ${esc(last.name)}` : 'Completed'}${last.at ? ` · ${esc(formatDateTime(last.at))}` : ''}${last.uid ? ` · NFC UID <span class="mono">${esc(last.uid)}</span>` : ''}</div>
           </div>
           <button type="button" class="btn btn-primary" data-action="open-scanner">${icon('scan', 15)} Scan Next Item</button>
@@ -671,7 +671,7 @@ function renderClientView() {
       <section class="panel hero-scan">
         <div class="hero-head">
           <div>
-            <h2>Physical Scan — Prove Presence, Sign Out, or Return ${infoTip("Direct scans immediately verify physical presence. Clicking an item below requires scanning it to prove it's there.")}</h2>
+            <h2>Physical Scan – Prove Presence, Sign Out, or Return ${infoTip("Direct scans immediately verify physical presence. Clicking an item below requires scanning it to prove it's there.")}</h2>
           </div>
           <button type="button" class="btn btn-sm btn-ghost" data-action="open-scanner">${icon('scan', 14)} All scan options</button>
         </div>
@@ -837,7 +837,7 @@ async function openItemDetail(assetId, options = {}) {
   const duplicateInfo = state.duplicateInfo?.get(asset.id);
   const body = `
     ${options.verifiedBanner ? `<div class="scan-banner">${icon('verify', 20)} <span>✓ Physical Scan Verified <span class="small" style="opacity:.85">${options.scanInfo?.method ? `· ${esc(methodLabel(options.scanInfo.method))}` : ''}${asset.last_verified_at ? ` · ${esc(formatDateTime(asset.last_verified_at))}` : ''}</span></span></div>` : ''}
-    ${duplicateInfo ? `<div class="scan-banner danger">${icon('warning', 16)} <span>Duplicate scannable ${esc(duplicateFieldsLabel(duplicateInfo))} — edit this item so scanning is unambiguous.</span></div>` : ''}
+    ${duplicateInfo ? `<div class="scan-banner danger">${icon('warning', 16)} <span>Duplicate scannable ${esc(duplicateFieldsLabel(duplicateInfo))} – edit this item so scanning is unambiguous.</span></div>` : ''}
     <div class="detail-grid">
       <div>
         <div class="detail-photo" id="detail-photo">${asset.has_photo ? '' : assetPhotoPlaceholder(asset)}</div>
@@ -849,16 +849,16 @@ async function openItemDetail(assetId, options = {}) {
           <div class="flex items-center gap-2 wrap">${statusBadge(asset.status)} ${duplicateBadgesHtml(asset)}</div>
         </div>
         <dl class="kv-list">
-          <dt>NFC UID</dt><dd class="mono">${esc(asset.nfc_uid || '—')}</dd>
-          <dt>Brand</dt><dd>${esc(asset.brand || '—')}</dd>
-          <dt>Model</dt><dd>${esc(asset.model || '—')}</dd>
-          <dt>Category</dt><dd>${esc(asset.category || '—')}</dd>
-          <dt>Location</dt><dd>${esc(asset.location || '—')}</dd>
+          <dt>NFC UID</dt><dd class="mono">${esc(asset.nfc_uid || '–')}</dd>
+          <dt>Brand</dt><dd>${esc(asset.brand || '–')}</dd>
+          <dt>Model</dt><dd>${esc(asset.model || '–')}</dd>
+          <dt>Category</dt><dd>${esc(asset.category || '–')}</dd>
+          <dt>Location</dt><dd>${esc(asset.location || '–')}</dd>
           ${asset.status === 'SIGNED_OUT' ? `<dt>Checked out by</dt><dd>${asset.checked_out_by ? `<strong>${esc(asset.checked_out_by)}</strong>${asset.checked_out_at ? `<br><span class="muted small">${esc(formatDateTime(asset.checked_out_at))}</span>` : ''}` : '<span class="muted">Unknown</span>'}</dd>` : ''}
-          <dt>Purchase date</dt><dd>${esc(asset.purchase_date ? formatDate(asset.purchase_date) : '—')}</dd>
+          <dt>Purchase date</dt><dd>${esc(asset.purchase_date ? formatDate(asset.purchase_date) : '–')}</dd>
           ${customEntries.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}
-          <dt>Last verified</dt><dd>${asset.last_verified_at ? `${esc(formatDateTime(asset.last_verified_at))}<br><span class="muted small">${esc(asset.last_verified_by || '—')} · ${esc(methodLabel(asset.last_verified_method))}</span>` : '<span class="muted">Never</span>'}</dd>
-          <dt>Description</dt><dd>${esc(asset.description || '—')}</dd>
+          <dt>Last verified</dt><dd>${asset.last_verified_at ? `${esc(formatDateTime(asset.last_verified_at))}<br><span class="muted small">${esc(asset.last_verified_by || '–')} · ${esc(methodLabel(asset.last_verified_method))}</span>` : '<span class="muted">Never</span>'}</dd>
+          <dt>Description</dt><dd>${esc(asset.description || '–')}</dd>
         </dl>
       </div>
     </div>
@@ -944,7 +944,7 @@ function mountScanner(container, { onResult, allowedTabs = ['nfc', 'camera', 'we
         <div class="scan-target">
           <div class="scan-icon">${icon('keyboard', 28)}</div>
           <h3>Keyboard-wedge reader</h3>
-          <p>Works with USB or Bluetooth barcode/UHF readers that type an identifier and press Enter. Keep this panel open — no need to click into a text field.</p>
+          <p>Works with USB or Bluetooth barcode/UHF readers that type an identifier and press Enter. Keep this panel open – no need to click into a text field.</p>
           <button type="button" class="btn btn-secondary btn-lg wedge-box" data-wedge-capture id="wedge-capture" tabindex="0">${icon('keyboard', 16)} Ready for scanner input…</button>
           <div class="scan-status" id="wedge-scan-status">Waiting for a rapid scan ending in Enter.</div>
         </div>
@@ -1189,8 +1189,8 @@ function renderAdminRfidDebugResult(debugTag) {
   return `
     <dl class="kv-list">
       <dt>Raw serial number</dt><dd class="mono">${esc(inspection.raw.serialNumber || 'Not exposed')}</dd>
-      <dt>Normalized UID</dt><dd class="mono">${esc(inspection.browserApi.uidNormalized || '—')}</dd>
-      <dt>Payload text</dt><dd class="mono">${esc(inspection.browserApi.payloadText || '—')}</dd>
+      <dt>Normalized UID</dt><dd class="mono">${esc(inspection.browserApi.uidNormalized || '–')}</dd>
+      <dt>Payload text</dt><dd class="mono">${esc(inspection.browserApi.payloadText || '–')}</dd>
       <dt>NDEF record count</dt><dd>${inspection.browserApi.ndefRecordCount}</dd>
       <dt>Tag empty</dt><dd>${inspection.hardwareMetadata.tagEmpty ? 'Yes' : 'No / unknown'}</dd>
       <dt>ATQA</dt><dd class="muted">Not exposed by Web NFC</dd>
@@ -1207,7 +1207,7 @@ function renderAdminRfidDebugResult(debugTag) {
       </div>
     ` : '<div class="scan-banner warning mt-3"><span>No TagVouch asset is associated with this UID or payload.</span></div>'}
     <details class="panel mt-3">
-      <summary class="panel-head" style="cursor:pointer"><span class="panel-title">Raw data as scanned — expert view</span></summary>
+      <summary class="panel-head" style="cursor:pointer"><span class="panel-title">Raw data as scanned – expert view</span></summary>
       <div class="panel-body">
         <pre class="mono" style="max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(JSON.stringify(debugTag.inspection, null, 2))}</pre>
       </div>
@@ -1288,8 +1288,8 @@ async function handleDirectScanResult(res, session, modal, scanner) {
     modal.body.innerHTML = `
       <div class="scan-banner warning">${icon('warning', 18)} <span>No asset matches this tag. ${infoTip("This pending scan is recorded. If you close the scanner, it will be preserved as UNFINISHED.")}</span></div>
       <dl class="kv-list">
-        <dt>Scanned value</dt><dd class="mono">${esc(scanIdentifier || '—')}</dd>
-        <dt>NFC UID</dt><dd class="mono">${esc(res.uid || '—')}</dd>
+        <dt>Scanned value</dt><dd class="mono">${esc(scanIdentifier || '–')}</dd>
+        <dt>NFC UID</dt><dd class="mono">${esc(res.uid || '–')}</dd>
         <dt>Format</dt><dd>${esc(parsed.kind || 'plain')}</dd>
         ${parsed.serial ? `<dt>Tag serial</dt><dd class="mono">${esc(parsed.serial)}</dd>` : ''}
         ${parsed.brand ? `<dt>Tag brand</dt><dd>${esc(parsed.brand)}</dd>` : ''}
@@ -1334,7 +1334,7 @@ async function handleDirectScanResult(res, session, modal, scanner) {
 
 function gateHtml(asset, action) {
   return `
-    <div class="scan-banner info">${icon('verify', 18)} <span>Proof It's There — scan this exact item to ${esc(actionLabel(action).toLowerCase())}. ${infoTip("A mismatch or canceled scan is logged. This action needs a fresh scan, not just a tap from the catalog.")}</span></div>
+    <div class="scan-banner info">${icon('verify', 18)} <span>Proof It's There – scan this exact item to ${esc(actionLabel(action).toLowerCase())}. ${infoTip("A mismatch or canceled scan is logged. This action needs a fresh scan, not just a tap from the catalog.")}</span></div>
     <div class="panel mb-3">
       <div class="panel-body flex gap-3 items-center wrap">
         <div class="asset-row-photo" style="width:92px">${asset.has_photo ? `<img data-proof-photo="${esc(asset.id)}" alt="">` : assetInitials(asset)}</div>
@@ -1356,7 +1356,7 @@ async function startPresenceGate(asset, action) {
   const session = makeScanSession();
   let scanner = null;
   const modal = openModal({
-    title: `Proof It's There — ${actionLabel(action)}`,
+    title: `Proof It's There – ${actionLabel(action)}`,
     size: 'lg',
     body: gateHtml(asset, action),
     onClose: () => {
@@ -1410,7 +1410,7 @@ async function handleGateResult(asset, action, res, session, modal, scanner) {
       const errBox = qs('#gate-error', modal.body);
       if (errBox) {
         errBox.innerHTML = `
-          <div class="scan-banner danger">${icon('warning', 18)} <span>Mismatch — scanned <span class="mono">${esc(scannedIdentifier || '—')}</span>, expected <span class="mono">${esc(asset.serial_number)}</span>${asset.nfc_uid ? ` or UID <span class="mono">${esc(asset.nfc_uid)}</span>` : ''}. This mismatch was logged.</span></div>
+          <div class="scan-banner danger">${icon('warning', 18)} <span>Mismatch – scanned <span class="mono">${esc(scannedIdentifier || '–')}</span>, expected <span class="mono">${esc(asset.serial_number)}</span>${asset.nfc_uid ? ` or UID <span class="mono">${esc(asset.nfc_uid)}</span>` : ''}. This mismatch was logged.</span></div>
           <div class="detail-actions"><button type="button" class="btn btn-primary" data-action="gate-retry">${icon('scan', 15)} Try Again</button><button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button></div>`;
       }
       return;
@@ -1454,7 +1454,7 @@ function userConfirmHtml(asset, action, flow) {
         <dt>Action</dt><dd>${esc(actionLabel(action))}</dd>
         <dt>Authorized user</dt><dd>${esc(flow.user?.name || '')} <span class="muted">(code ${esc(flow.user?.user_code || '')})</span></dd>
         <dt>Scan method</dt><dd>${esc(methodLabel(flow.method))}</dd>
-        <dt>Scanned value</dt><dd class="mono">${esc(flow.identifier || '—')}</dd>
+        <dt>Scanned value</dt><dd class="mono">${esc(flow.identifier || '–')}</dd>
       </dl>
     </div></div>
     <div id="user-step-message"></div>
@@ -1468,7 +1468,7 @@ function userConfirmHtml(asset, action, flow) {
 
 async function openUserCodeStep(flow) {
   state.verifyFlow = flow;
-  flow.modal.setTitle(`Authorize — ${actionLabel(flow.action)}`);
+  flow.modal.setTitle(`Authorize – ${actionLabel(flow.action)}`);
   flow.modal.body.innerHTML = userCodeStepHtml(flow.asset, flow.action, flow, '');
   const input = qs('#user-code-input', flow.modal.body);
   if (input) setTimeout(() => input.focus(), 40);
@@ -1529,7 +1529,7 @@ async function confirmUserFlow() {
     };
     flow.modal.close();
     state.verifyFlow = null;
-    toast(`${actionLabel(flow.action)} complete — ${flow.asset.serial_number}`, 'success');
+    toast(`${actionLabel(flow.action)} complete – ${flow.asset.serial_number}`, 'success');
     if (state.view === 'scan') {
       state.lastStationResult = stationSummary;
       await renderApp();
@@ -1557,7 +1557,7 @@ async function startDirectActionFlow(asset, action) {
   session.add(scan.id);
   let modal = null;
   modal = openModal({
-    title: `Authorize — ${actionLabel(action)}`,
+    title: `Authorize – ${actionLabel(action)}`,
     size: 'lg',
     body: '<div class="scan-status">Preparing…</div>',
     onClose: () => session.markAll('Transaction cancelled or timed out')
@@ -1620,7 +1620,7 @@ async function openAssetForm({ assetId = null, draft = null, onSaved = null } = 
         <div class="form-group">
           <label class="form-label" for="asset-template-select">Apply template</label>
           <select class="form-select" id="asset-template-select">
-            <option value="">— Choose a template —</option>
+            <option value="">– Choose a template –</option>
             ${templates.map((tpl) => `<option value="${esc(tpl.id)}">${esc(tpl.name)}</option>`).join('')}
           </select>
         </div>
@@ -1750,7 +1750,7 @@ async function handleAssetFormSubmit() {
       state.assetForm = null;
       await renderApp();
       if (af.onSaved) af.onSaved(saved);
-      toast(`Saved with duplicate scannable ${duplicateFieldsLabel(duplicateInfo)}. The item is highlighted — edit it to make the value unique.`, 'warning', 8000);
+      toast(`Saved with duplicate scannable ${duplicateFieldsLabel(duplicateInfo)}. The item is highlighted – edit it to make the value unique.`, 'warning', 8000);
       scrollToHighlightedAsset();
       return;
     }
@@ -1798,7 +1798,7 @@ async function openUserForm(user = null) {
         <input class="form-input mono" id="user-code-field" name="user_code" value="${esc(user?.user_code || '')}"${user?.code_unavailable ? ' placeholder="New code (leave blank to keep current)"' : ' required'} autocomplete="off">
       </div>
       <div class="form-group"><label class="form-label" for="user-name-field">Full name *</label><input class="form-input" id="user-name-field" name="name" value="${esc(user?.name || '')}" required></div>
-      <div class="form-group"><label class="check-row"><input type="checkbox" name="active" ${user ? (user.active ? 'checked' : '') : 'checked'}> Active — allowed to authorize transactions</label></div>
+      <div class="form-group"><label class="check-row"><input type="checkbox" name="active" ${user ? (user.active ? 'checked' : '') : 'checked'}> Active – allowed to authorize transactions</label></div>
     </form>
   `;
   const modal = openModal({
@@ -1972,10 +1972,10 @@ function renderAdminRfidDebug() {
       <div class="panel-body">
         ${latest ? `
           <dl class="kv-list mb-3">
-            <dt>Hardware UID</dt><dd class="mono">${esc(latest.inspection.browserApi.uidRaw || '—')}</dd>
-            <dt>Normalized UID</dt><dd class="mono">${esc(latest.inspection.browserApi.uidNormalized || '—')}</dd>
+            <dt>Hardware UID</dt><dd class="mono">${esc(latest.inspection.browserApi.uidRaw || '–')}</dd>
+            <dt>Normalized UID</dt><dd class="mono">${esc(latest.inspection.browserApi.uidNormalized || '–')}</dd>
             <dt>NDEF records</dt><dd>${latest.inspection.browserApi.ndefRecordCount}</dd>
-            <dt>Payload text</dt><dd class="mono">${esc(latest.inspection.browserApi.payloadText || '—')}</dd>
+            <dt>Payload text</dt><dd class="mono">${esc(latest.inspection.browserApi.payloadText || '–')}</dd>
             <dt>Tag empty</dt><dd>${latest.inspection.hardwareMetadata.tagEmpty ? 'Yes' : 'No / unknown'}</dd>
           </dl>
           ${latest.associations.length ? `
@@ -1985,7 +1985,7 @@ function renderAdminRfidDebug() {
             </div>
           ` : '<div class="scan-banner warning mb-3"><span>No TagVouch asset is associated with this UID or payload.</span></div>'}
           <details class="panel mb-3">
-            <summary class="panel-head" style="cursor:pointer"><span class="panel-title">Raw data as scanned — expert view</span></summary>
+            <summary class="panel-head" style="cursor:pointer"><span class="panel-title">Raw data as scanned – expert view</span></summary>
             <div class="panel-body">
               <pre class="mono" style="max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(JSON.stringify(latest.inspection, null, 2))}</pre>
             </div>
@@ -2026,7 +2026,7 @@ async function renderAdminProvision() {
             <div class="form-group"><label class="form-label" for="provision-purchase">Purchase date</label><input class="form-input" id="provision-purchase" name="purchase_date" type="date"></div>
           </div>
           <div class="form-row">
-            <div class="form-group"><label class="form-label" for="provision-template">Apply template</label><select class="form-select" id="provision-template"><option value="">— Choose a template —</option>${templates.map((tpl) => `<option value="${esc(tpl.id)}">${esc(tpl.name)}</option>`).join('')}</select></div>
+            <div class="form-group"><label class="form-label" for="provision-template">Apply template</label><select class="form-select" id="provision-template"><option value="">– Choose a template –</option>${templates.map((tpl) => `<option value="${esc(tpl.id)}">${esc(tpl.name)}</option>`).join('')}</select></div>
             <div class="form-group"><label class="form-label" for="provision-description">Description *</label><input class="form-input" id="provision-description" name="description" required></div>
           </div>
           <fieldset class="fieldset">
@@ -2058,7 +2058,7 @@ function updateProvisionPreview() {
     serials.push(cur);
     cur = incrementSerial(cur);
   }
-  preview.innerHTML = `<div class="meter-labels"><span>Serial preview (${count} asset${count === 1 ? '' : 's'})</span><span class="mono">${esc(serials[0] || '—')}${count > 1 ? ` → ${esc(serials[serials.length - 1])}` : ''}</span></div><div class="meter-detail">${esc(serials.join(', '))}${count > 8 ? `, … +${count - 8} more` : ''}</div>`;
+  preview.innerHTML = `<div class="meter-labels"><span>Serial preview (${count} asset${count === 1 ? '' : 's'})</span><span class="mono">${esc(serials[0] || '–')}${count > 1 ? ` → ${esc(serials[serials.length - 1])}` : ''}</span></div><div class="meter-detail">${esc(serials.join(', '))}${count > 8 ? `, … +${count - 8} more` : ''}</div>`;
 }
 
 function evaluateWriterFromDom() {
@@ -2087,7 +2087,7 @@ function renderWriterMeter(container, usage, format) {
   container.innerHTML = `
     <div class="meter-labels"><span>UTF-8 ${usage.textBytes} B · NDEF+TLV ${usage.totalBytes} B</span><span>${usage.capacity} B capacity</span></div>
     <div class="meter-track" role="meter" aria-valuemin="0" aria-valuemax="${usage.capacity}" aria-valuenow="${usage.totalBytes}"><div class="meter-fill ${cls}" style="width:${percent}%"></div></div>
-    <div class="meter-detail ${usage.overflow ? 'over' : ''}">${usage.overflow ? `Over by ${usage.totalBytes - usage.capacity} bytes — reduce payload or choose a larger tag.` : `${usage.remaining} bytes remaining (${usage.percent}% of ${esc(usage.capacity)} B safe NDEF capacity) · ${esc(format.toUpperCase())} payload`}</div>
+    <div class="meter-detail ${usage.overflow ? 'over' : ''}">${usage.overflow ? `Over by ${usage.totalBytes - usage.capacity} bytes – reduce payload or choose a larger tag.` : `${usage.remaining} bytes remaining (${usage.percent}% of ${esc(usage.capacity)} B safe NDEF capacity) · ${esc(format.toUpperCase())} payload`}</div>
   `;
 }
 
@@ -2126,7 +2126,7 @@ async function renderAdminWriter() {
         <div class="panel-body">
           <div class="form-group">
             <label class="form-label" for="writer-prefill">Prefill from asset</label>
-            <select class="form-select" id="writer-prefill"><option value="">— Choose an asset (optional) —</option>${selected.map((a) => `<option value="${esc(a.id)}">${esc(a.serial_number)} — ${esc(assetDisplayName(a))}</option>`).join('')}</select>
+            <select class="form-select" id="writer-prefill"><option value="">– Choose an asset (optional) –</option>${selected.map((a) => `<option value="${esc(a.id)}">${esc(a.serial_number)} – ${esc(assetDisplayName(a))}</option>`).join('')}</select>
           </div>
           <div class="form-row">
             <div class="form-group"><label class="form-label" for="writer-sn">Serial Number *</label><input class="form-input mono" id="writer-sn" value="" autocomplete="off"></div>
@@ -2146,14 +2146,14 @@ async function renderAdminWriter() {
             </div>
             <div class="form-group">
               <label class="form-label" for="writer-capacity">Target tag capacity</label>
-              <select class="form-select" id="writer-capacity">${capacityOptions().map((c) => `<option value="${esc(c.id)}" ${state.writer.capacity === c.id ? 'selected' : ''}>${esc(c.label)} — ${c.bytes} B NDEF</option>`).join('')}</select>
+              <select class="form-select" id="writer-capacity">${capacityOptions().map((c) => `<option value="${esc(c.id)}" ${state.writer.capacity === c.id ? 'selected' : ''}>${esc(c.label)} – ${c.bytes} B NDEF</option>`).join('')}</select>
               <a class="btn btn-amber btn-sm mt-2 writer-buy-link" id="writer-buy-link" href="${esc(amazonTagSearchUrl(state.writer.capacity))}" target="_blank" rel="sponsored noopener noreferrer" title="Buy matching NFC tags on Amazon (affiliate link)">${icon('cart', 14)} Buy Now on Amazon</a>
             </div>
           </div>
           <div class="form-group">
             <label class="check-row lock-tag-row" for="writer-readonly">
               <input type="checkbox" id="writer-readonly">
-              <span>${icon('warning', 15)} <strong>Lock tag permanently after writing</strong> <span class="small">(makeReadOnly — irreversible)</span></span>
+              <span>${icon('warning', 15)} <strong>Lock tag permanently after writing</strong> <span class="small">(makeReadOnly – irreversible)</span></span>
             </label>
           </div>
           <div class="detail-actions">
@@ -2164,7 +2164,7 @@ async function renderAdminWriter() {
       </div>
       <div>
         <div class="panel">
-          <div class="panel-head"><span class="panel-title">Payload Preview ${infoTip('JSON carries serial, brand, model, description, and custom fields — best for TagVouch-written tags. Pipe writes SN|Brand|Model|Description — compact and readable by simple readers. The byte meter includes UTF-8 text plus NDEF record and TLV overhead, so the remaining count reflects what actually fits on the tag.')}</span></div>
+          <div class="panel-head"><span class="panel-title">Payload Preview ${infoTip('JSON carries serial, brand, model, description, and custom fields – best for TagVouch-written tags. Pipe writes SN|Brand|Model|Description – compact and readable by simple readers. The byte meter includes UTF-8 text plus NDEF record and TLV overhead, so the remaining count reflects what actually fits on the tag.')}</span></div>
           <div class="panel-body">
             <pre class="code-box" id="writer-payload"></pre>
             <div class="byte-meter" id="writer-meter"></div>
@@ -2242,13 +2242,13 @@ function renderLogsTableHtml() {
     const rows = state.logData.scans || [];
     if (!rows.length) return `<div class="empty-state"><div class="empty-icon">${icon('scan', 24)}</div><h3>No scan events</h3><p>Scan an item to start building the scan log.</p></div>`;
     return `<div class="table-scroll"><table class="log-table"><thead><tr><th>Time</th><th>Status</th><th>Action</th><th>Identifier</th><th>Method</th><th>User</th><th>Detail</th></tr></thead><tbody>
-      ${rows.map((scan) => `<tr><td style="white-space:nowrap">${esc(formatDateTime(scan.created_at))}</td><td>${scanStatusBadge(scan.status)}</td><td>${esc(actionLabel(scan.action))}</td><td class="mono">${esc(scan.identifier || '—')}</td><td>${esc(methodLabel(scan.method))}</td><td>${esc(scan.user_name || scan.user_code || '—')}</td><td class="small muted">${esc(scan.failure_reason || (scan.details?.status_after ? `${scan.details.status_before || '—'} → ${scan.details.status_after}` : ''))}</td></tr>`).join('')}
+      ${rows.map((scan) => `<tr><td style="white-space:nowrap">${esc(formatDateTime(scan.created_at))}</td><td>${scanStatusBadge(scan.status)}</td><td>${esc(actionLabel(scan.action))}</td><td class="mono">${esc(scan.identifier || '–')}</td><td>${esc(methodLabel(scan.method))}</td><td>${esc(scan.user_name || scan.user_code || '–')}</td><td class="small muted">${esc(scan.failure_reason || (scan.details?.status_after ? `${scan.details.status_before || '–'} → ${scan.details.status_after}` : ''))}</td></tr>`).join('')}
     </tbody></table></div>`;
   }
   const rows = state.logData.audits || [];
   if (!rows.length) return `<div class="empty-state"><div class="empty-icon">${icon('list', 24)}</div><h3>No audit logs</h3><p>Completed transactions, verification, mismatches, and admin changes appear here.</p></div>`;
   return `<div class="table-scroll"><table class="log-table"><thead><tr><th>Time</th><th>Action</th><th>Asset</th><th>User</th><th>Method</th><th>Details</th></tr></thead><tbody>
-    ${rows.map((row) => `<tr><td style="white-space:nowrap">${esc(formatDateTime(row.created_at))}</td><td><span class="badge ${row.action === 'VERIFIED_PRESENT' ? 'badge-verified' : row.action.includes('UNAUTHORIZED') || row.action.includes('MISMATCH') ? 'badge-danger' : 'badge-primary'}">${esc(actionLabel(row.action))}</span></td><td>${row.asset_snapshot?.serial_number ? `<span class="mono">${esc(row.asset_snapshot.serial_number)}</span><br><span class="small muted">${esc(assetDisplayName(row.asset_snapshot))}</span>${row.asset_snapshot?.nfc_uid ? `<br><span class="small muted">UID <span class="mono">${esc(row.asset_snapshot.nfc_uid)}</span></span>` : ''}` : '—'}</td><td>${esc(row.user_name || row.user_code || '—')}</td><td>${esc(methodLabel(row.method))}</td><td class="small muted" style="max-width:340px;word-break:break-word">${esc(JSON.stringify(row.details || {}))}</td></tr>`).join('')}
+    ${rows.map((row) => `<tr><td style="white-space:nowrap">${esc(formatDateTime(row.created_at))}</td><td><span class="badge ${row.action === 'VERIFIED_PRESENT' ? 'badge-verified' : row.action.includes('UNAUTHORIZED') || row.action.includes('MISMATCH') ? 'badge-danger' : 'badge-primary'}">${esc(actionLabel(row.action))}</span></td><td>${row.asset_snapshot?.serial_number ? `<span class="mono">${esc(row.asset_snapshot.serial_number)}</span><br><span class="small muted">${esc(assetDisplayName(row.asset_snapshot))}</span>${row.asset_snapshot?.nfc_uid ? `<br><span class="small muted">UID <span class="mono">${esc(row.asset_snapshot.nfc_uid)}</span></span>` : ''}` : '–'}</td><td>${esc(row.user_name || row.user_code || '–')}</td><td>${esc(methodLabel(row.method))}</td><td class="small muted" style="max-width:340px;word-break:break-word">${esc(JSON.stringify(row.details || {}))}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -2534,8 +2534,8 @@ function showRoleScreen() {
   root.className = 'onboarding-overlay role-overlay';
   const info = state.store?.getState?.() || {};
   const storageHint = info.mode === 'remote'
-    ? 'Option 2 — Remote TagVouch Server'
-    : (info.linked ? `Option 1 — Linked to ${info.fileName}` : 'Option 1 — Standalone Local SQLite');
+    ? 'Option 2 – Remote TagVouch Server'
+    : (info.linked ? `Option 1 – Linked to ${info.fileName}` : 'Option 1 – Standalone Local SQLite');
   const remembered = getRememberedRole();
   root.innerHTML = `
     <div class="wizard-shell role-shell">
@@ -2554,7 +2554,7 @@ function showRoleScreen() {
         <button type="button" class="choice-card amber" data-action="enter-role" data-role="scan">
           <div class="choice-icon">${icon('keyboard', 22)}</div>
           <h3>Scan Station</h3>
-          <p>Focused check-in / check-out station — scan an item, enter the user code, and confirm. No catalog browsing or admin tools.</p>
+          <p>Focused check-in / check-out station – scan an item, enter the user code, and confirm. No catalog browsing or admin tools.</p>
         </button>
         <button type="button" class="choice-card" data-action="enter-role" data-role="admin">
           <div class="choice-icon">${icon('shield', 22)}</div>
@@ -2642,7 +2642,7 @@ function renderOnboarding() {
           <div class="choice-icon">${icon('plus', 22)}</div>
           <div>
             <h3>Start a New Inventory</h3>
-            <p>Option 1 — Standalone Local SQLite. Best for starting fresh on this device with optional local <code>.sqlite</code> file auto-sync.</p>
+            <p>Option 1 – Standalone Local SQLite. Best for starting fresh on this device with optional local <code>.sqlite</code> file auto-sync.</p>
           </div>
           <span class="badge badge-success">Recommended for Standalone</span>
         </button>
@@ -2693,7 +2693,7 @@ function renderOnboarding() {
       <div class="wizard-card stack">
         <h2>Step 3: Optional Local File Auto-Sync ${infoTip('TagVouch saves your SQLite database in browser storage automatically. You can also link a visible inventory.sqlite file in any folder (such as Documents, OneDrive, or Google Drive) so backups stay visible on disk. Uses Chrome/Edge File System Access API. On unsupported browsers, download .sqlite backups anytime from Admin → Activity & DB Manager.')}</h2>
         <div class="link-file-box">
-          <div class="link-status">${d.linkFileName ? `✓ Linked to ${esc(d.linkFileName)}` : (canLink ? 'No local file linked yet.' : 'File System Access API is not available in this browser — IndexedDB and backup downloads still work.')}</div>
+          <div class="link-status">${d.linkFileName ? `✓ Linked to ${esc(d.linkFileName)}` : (canLink ? 'No local file linked yet.' : 'File System Access API is not available in this browser – IndexedDB and backup downloads still work.')}</div>
           ${canLink ? `<button type="button" class="btn btn-primary" data-action="onboarding-link-file">${d.linkFileName ? 'Change Linked File' : 'Link Local .sqlite File'}</button>` : ''}
         </div>
         ${ob.error ? `<div class="scan-banner danger">${icon('warning', 16)} <span>${esc(ob.error)}</span></div>` : ''}
@@ -2721,7 +2721,7 @@ function renderOnboarding() {
             <span class="btn btn-primary btn-sm">${icon('upload', 14)} Browse File</span>
             <input type="file" id="ob-sqlite-file" accept=".sqlite,.db,application/vnd.sqlite3,application/octet-stream" hidden>
           </div>
-          ${ob.file ? `<div class="scan-banner">${icon('check', 16)} <span>Selected: <strong>${esc(ob.file.name)}</strong> (${esc(formatBytes(ob.file.size))}) — validated before loading.</span></div>` : ''}
+          ${ob.file ? `<div class="scan-banner">${icon('check', 16)} <span>Selected: <strong>${esc(ob.file.name)}</strong> (${esc(formatBytes(ob.file.size))}) – validated before loading.</span></div>` : ''}
         ` : `
           <div class="form-group"><label class="form-label" for="ob-remote-url">TagVouch Server URL *</label><input class="form-input" id="ob-remote-url" type="url" value="${esc(ob.remoteUrl)}" placeholder="https://inventory.example.com or http://localhost:5055"></div>
           <div class="form-group"><label class="form-label" for="ob-remote-key">API Key *</label><input class="form-input mono" id="ob-remote-key" type="password" value="${esc(ob.remoteKey)}" placeholder="TAGVOUCH_API_KEY"></div>
@@ -3181,7 +3181,7 @@ async function handleAction(action, target, event) {
           state.settings = state.store.getSettings();
           state.adminUnlocked = !state.settings.adminPinSet;
           await refreshAssets();
-          toast('File permission granted — loaded newer changes from the linked .sqlite file.', 'success', 5000);
+          toast('File permission granted – loaded newer changes from the linked .sqlite file.', 'success', 5000);
         } else if (result.action === 'invalid-file') {
           toast(result.message || 'Linked file is not a compatible TagVouch database; it was not overwritten.', 'error', 6000);
         } else {
@@ -3360,7 +3360,7 @@ async function handleWriterWrite() {
   });
   if (!ok) return;
   const modal = openModal({
-    title: 'Final Confirmation — Permanent Lock',
+    title: 'Final Confirmation – Permanent Lock',
     size: 'sm',
     body: `
       <div class="scan-banner danger">${icon('warning', 18)} <span>This NFC tag will become permanently read-only after the payload is written.</span></div>
@@ -3443,7 +3443,7 @@ async function handleClearOldLogs() {
   const filename = `${safeName(state.settings.appName || 'tagvouch')}-logs-archive-${timestampSlug()}.json`;
   downloadBlob(blob, filename);
   const ok = await confirmDialog({
-    title: 'Archive downloaded — clear old logs?',
+    title: 'Archive downloaded – clear old logs?',
     message: `${archive.scans.length} scan events and ${archive.audits.length} audit rows are in the archive. Confirm the archive download finished; clearing removes those rows and runs VACUUM while keeping assets, photos, users, templates, and settings.`,
     confirmLabel: 'Clear Logs & VACUUM',
     danger: true

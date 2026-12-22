@@ -237,7 +237,7 @@ export function sampleAssets() {
     {
       id: newId('asset'), serial_number: 'TV-0005', nfc_uid: null, brand: 'Manfrotto', model: 'Befree Live',
       category: 'Grip', location: 'Studio Cabinet B', status: 'MAINTENANCE', purchase_date: '2022-06-01',
-      description: 'Carbon travel tripod — leg lock being replaced.',
+      description: 'Carbon travel tripod – leg lock being replaced.',
       custom_fields: { service_note: 'Replace leg lock clip' },
       last_verified_at: null, last_verified_by: null, last_verified_method: null, created_at: now, updated_at: now
     },
