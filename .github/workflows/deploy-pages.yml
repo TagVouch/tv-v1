@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: read
   pages: write
   id-token: write
@@ -27,11 +28,42 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v6
 
+      - name: Remove stale github-pages artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name == "github-pages") | .id' |
+          while read -r artifact_id; do
+            echo "Deleting stale github-pages artifact ${artifact_id}"
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}"
+          done
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: "."
           include-hidden-files: true
+
+      # deploy-pages reads the artifact from an eventually consistent index and
+      # does not retry, so wait until the upload is visible before deploying.
+      - name: Wait for github-pages artifact to become visible
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages" --jq '.artifacts | length')
+            echo "Artifact visibility check ${attempt}/30: ${count} found"
+            if [ "${count}" -eq 1 ]; then
+              sleep 5
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for github-pages artifact to become visible" >&2
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
