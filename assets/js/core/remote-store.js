@@ -33,6 +33,7 @@ export class RemoteStore {
     this.baseUrl = trimSlash(baseUrl);
     this.apiKey = String(apiKey || '');
     this.adminToken = null;
+    this.adminActor = null;
     this.settings = { ...defaultSettings(), adminPinSet: false };
     this.syncState = 'offline';
     this.onSyncChange = null;
@@ -42,8 +43,12 @@ export class RemoteStore {
     this._online = false;
     this._syncing = false;
     this._blockedMessage = '';
+    this._sseController = null;
+    this._sseActive = false;
     try {
       this.adminToken = sessionStorage.getItem(`tagvouch-admin:${this.baseUrl}`) || null;
+      const rawActor = sessionStorage.getItem(`tagvouch-admin-actor:${this.baseUrl}`);
+      this.adminActor = rawActor ? JSON.parse(rawActor) : null;
     } catch { /* ignore */ }
   }
 
@@ -69,6 +74,7 @@ export class RemoteStore {
     }
     const finalHeaders = { 'X-API-Key': this.apiKey, ...headers };
     if (admin && this.adminToken) finalHeaders['X-Admin-Token'] = this.adminToken;
+    else if (admin && !this.adminToken && this.adminActor?.id) finalHeaders['X-Admin-Actor-Id'] = this.adminActor.id;
     let payload = body;
     if (body !== undefined && body !== null && !(body instanceof Blob) && !(body instanceof Uint8Array) && !(body instanceof ArrayBuffer) && typeof body !== 'string') {
       finalHeaders['Content-Type'] = finalHeaders['Content-Type'] || 'application/json';
@@ -315,6 +321,10 @@ export class RemoteStore {
       }
       case 'assets.batch':
         return this.request('/api/assets/batch', { method: 'POST', body: { assets: payload.assets || [] }, admin: true });
+      case 'assets.bulkUpdate':
+        return this.request('/api/assets/bulk-update', { method: 'POST', body: { ids: payload.ids || [], patch: payload.patch || {} }, admin: true });
+      case 'assets.bulkDelete':
+        return this.request('/api/assets/bulk-delete', { method: 'POST', body: { ids: payload.ids || [] }, admin: true });
       case 'asset.photo.set': {
         const bytes = payload.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload.bytes || []);
         return this.request(`/api/assets/${encodeURIComponent(payload.id)}/photo`, {
@@ -359,6 +369,8 @@ export class RemoteStore {
         return this.request('/api/scans', { method: 'POST', body: payload.scan });
       case 'scan.update':
         return this.request(`/api/scans/${encodeURIComponent(payload.id)}`, { method: 'PATCH', body: payload.patch });
+      case 'action.batchComplete':
+        return this.request('/api/actions/batch-complete', { method: 'POST', body: payload });
       case 'action.complete': {
         try {
           return await this.request('/api/actions/complete', { method: 'POST', body: payload });
@@ -374,7 +386,7 @@ export class RemoteStore {
         }
       }
       case 'audit.add':
-        return this.request('/api/audit', { method: 'POST', body: payload.entry || {} });
+        return this.request('/api/audit', { method: 'POST', body: payload.entry || {}, admin: true });
       case 'import.assets':
         return this.request('/api/import', { method: 'POST', body: { assets: payload.assets || [], mode: payload.mode || 'skip' }, admin: true });
       case 'logs.clear':
@@ -397,8 +409,14 @@ export class RemoteStore {
 
   async _refreshSnapshotInternal() {
     try {
-      const data = await this.request('/api/sync/snapshot?limit=500');
+      const hasCachedAssets = typeof this.mirror?.listAssets === 'function' ? this.mirror.listAssets().length > 0 : false;
+      const since = hasCachedAssets && this.meta?.lastSyncAt ? this.meta.lastSyncAt : '';
+      const query = since ? `?limit=500&since=${encodeURIComponent(since)}` : '?limit=500';
+      const data = await this.request(`/api/sync/snapshot${query}`, { admin: true });
       await this.mirror.applyRemoteSnapshot({
+        delta: Boolean(data.delta),
+        logsLocked: Boolean(data.logsLocked),
+        assetIds: Array.isArray(data.assetIds) ? data.assetIds : undefined,
         settings: data.settings,
         assets: data.assets || [],
         users: data.users || [],
@@ -467,13 +485,56 @@ export class RemoteStore {
   getSettings() {
     const copy = { ...this.settings };
     copy.adminPinSet = Boolean(copy.adminPinSet);
+    copy.hasActiveUsers = Boolean(copy.hasActiveUsers ?? this.mirror?.getSettings?.().hasActiveUsers);
+    copy.adminActor = this.adminActor ? { id: this.adminActor.id || null, name: this.adminActor.name || '' } : null;
     delete copy.adminPinHash;
     delete copy.adminPinSalt;
     return copy;
   }
 
+  setAdminActor(actor) {
+    if (actor && actor.name) {
+      this.adminActor = { id: actor.id || null, name: String(actor.name).trim() };
+      try { sessionStorage.setItem(`tagvouch-admin-actor:${this.baseUrl}`, JSON.stringify(this.adminActor)); } catch { /* ignore */ }
+    } else {
+      this.adminActor = null;
+      try { sessionStorage.removeItem(`tagvouch-admin-actor:${this.baseUrl}`); } catch { /* ignore */ }
+    }
+    this.mirror?.setAdminActor?.(this.adminActor);
+    return this.adminActor;
+  }
+
+  getAdminActor() {
+    return this.adminActor ? { ...this.adminActor } : null;
+  }
+
+  async identifyAdminActor(userCode) {
+    const clean = String(userCode ?? '').trim();
+    if (!clean) throw new StoreError('Authorized user code is required.', 'VALIDATION', 422);
+    if (this.isOnline()) {
+      try {
+        const data = await this.request('/api/admin/actor', { method: 'POST', body: { userCode: clean }, admin: true });
+        if (data?.token) {
+          this.adminToken = data.token;
+          try { sessionStorage.setItem(`tagvouch-admin:${this.baseUrl}`, data.token); } catch { /* ignore */ }
+        }
+        const actor = this.setAdminActor(data?.actor || null);
+        return { ok: true, actor };
+      } catch (error) {
+        if (!isNetworkError(error)) throw error;
+      }
+    }
+    const res = await this.mirror.identifyAdminActor(clean);
+    this.setAdminActor(res.actor);
+    return res;
+  }
+
   async updateSettings(patch) {
-    const allowed = ['appName', 'scanTimeoutMs', 'catalogView', 'adminIdleLockMs', 'seededSampleData'];
+    const allowed = [
+      'appName', 'scanTimeoutMs', 'catalogView', 'adminIdleLockMs', 'seededSampleData',
+      'defaultSeriesPrefix', 'defaultSeriesDigits', 'defaultSeriesNext',
+      'soundFeedback', 'appPublicUrl', 'customLabelSettings'
+    ];
     const clean = {};
     for (const key of allowed) {
       if (patch && patch[key] !== undefined) clean[key] = patch[key];
@@ -524,10 +585,13 @@ export class RemoteStore {
     return this.getSettings();
   }
 
-  async verifyAdminPin(pin) {
+  async verifyAdminPin(pin, { userCode = '' } = {}) {
+    const cleanCode = String(userCode ?? '').trim();
     if (this.isOnline()) {
       try {
-        const data = await this.request('/api/admin/unlock', { method: 'POST', body: { pin: String(pin ?? '') } });
+        const body = { pin: String(pin ?? '') };
+        if (cleanCode) body.userCode = cleanCode;
+        const data = await this.request('/api/admin/unlock', { method: 'POST', body });
         if (data?.token) {
           this.adminToken = data.token;
           try { sessionStorage.setItem(`tagvouch-admin:${this.baseUrl}`, data.token); } catch { /* ignore */ }
@@ -536,9 +600,11 @@ export class RemoteStore {
             await saveRemoteMeta(this.baseUrl, this.meta);
           } catch { /* offline unlock stays unavailable */ }
         }
-        return { ok: true };
+        if (data?.actor) this.setAdminActor(data.actor);
+        else if (cleanCode) this.setAdminActor(null);
+        return { ok: true, actor: this.getAdminActor() };
       } catch (error) {
-        if (error.code === 'PIN_LOCKED' || error.status === 429) {
+        if (error.code === 'PIN_LOCKED' || error.code === 'VERIFY_LOCKED' || error.status === 429) {
           return pinLockedResult(error.retryAfter || 60);
         }
         if (error.code === 'SECRETS_LOCKED' || error.status === 423) {
@@ -549,6 +615,7 @@ export class RemoteStore {
           return {
             ok: false,
             locked: false,
+            actorError: Boolean(error.data?.actorError),
             attemptsRemaining: Number.isFinite(remaining) ? remaining : undefined,
             message: error.message || 'Incorrect Admin PIN.'
           };
@@ -556,39 +623,49 @@ export class RemoteStore {
         if (!isNetworkError(error)) throw error;
       }
     }
-    if (!this.settings.adminPinSet) return { ok: true };
-    const guard = this.meta?.pinGuard || null;
-    const status = pinGuardCheck(guard);
-    if (status.locked) return pinLockedResult(status.retryAfter);
-    const record = this.meta?.offlinePin;
-    if (!record?.hash || !record?.salt) {
-      return {
-        ok: false,
-        locked: false,
-        message: 'Offline Admin unlock is not enabled on this device yet. Connect to the server and unlock Admin once, then it will work offline.'
-      };
-    }
-    const valid = await verifyPin(String(pin ?? ''), record.hash, record.salt);
-    if (valid) {
+    if (this.settings.adminPinSet) {
+      const guard = this.meta?.pinGuard || null;
+      const status = pinGuardCheck(guard);
+      if (status.locked) return pinLockedResult(status.retryAfter);
+      const record = this.meta?.offlinePin;
+      if (!record?.hash || !record?.salt) {
+        return {
+          ok: false,
+          locked: false,
+          message: 'Offline Admin unlock is not enabled on this device yet. Connect to the server and unlock Admin once, then it will work offline.'
+        };
+      }
+      const valid = await verifyPin(String(pin ?? ''), record.hash, record.salt);
+      if (!valid) {
+        const result = pinGuardRecordFailure(guard);
+        this.meta = { ...this.meta, pinGuard: result.guard };
+        await saveRemoteMeta(this.baseUrl, this.meta);
+        if (result.locked) return pinLockedResult(result.retryAfter);
+        const remaining = result.attemptsRemaining;
+        return {
+          ok: false,
+          locked: false,
+          attemptsRemaining: remaining,
+          message: `Incorrect Admin PIN. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+        };
+      }
       this.meta = { ...this.meta, pinGuard: null };
       await saveRemoteMeta(this.baseUrl, this.meta);
-      return { ok: true };
     }
-    const result = pinGuardRecordFailure(guard);
-    this.meta = { ...this.meta, pinGuard: result.guard };
-    await saveRemoteMeta(this.baseUrl, this.meta);
-    if (result.locked) return pinLockedResult(result.retryAfter);
-    const remaining = result.attemptsRemaining;
-    return {
-      ok: false,
-      locked: false,
-      attemptsRemaining: remaining,
-      message: `Incorrect Admin PIN. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
-    };
+    if (cleanCode) {
+      try {
+        const res = await this.mirror.identifyAdminActor(cleanCode);
+        this.setAdminActor(res.actor);
+      } catch (error) {
+        return { ok: false, locked: error.status === 429, actorError: true, message: error.message || 'Authorized user code is invalid or inactive.' };
+      }
+    }
+    return { ok: true, actor: this.getAdminActor() };
   }
 
   clearAdminToken() {
     this.adminToken = null;
+    this.setAdminActor(null);
     try { sessionStorage.removeItem(`tagvouch-admin:${this.baseUrl}`); } catch { /* ignore */ }
   }
 
@@ -744,6 +821,8 @@ export class RemoteStore {
       status: asset.status || 'AVAILABLE',
       checked_out_by: asset.checked_out_by ?? null,
       checked_out_at: asset.checked_out_at ?? null,
+      due_date: asset.due_date ?? null,
+      parent_asset_id: asset.parent_asset_id ?? null,
       purchase_date: asset.purchase_date || '',
       description: asset.description || '',
       custom_fields: asset.custom_fields && typeof asset.custom_fields === 'object' ? asset.custom_fields : {},
@@ -789,17 +868,36 @@ export class RemoteStore {
 
   async createAsset(input, opts = {}) {
     const audit = opts.audit !== false;
+    const rawSerial = String(input?.serial_number ?? '').trim();
     if (this._readyForServer()) {
       try {
         const data = await this.request('/api/assets', { method: 'POST', body: { ...input, audit }, admin: true });
         const asset = hydrateAsset(data.asset);
         this.mirror.upsertRemoteAssets([asset]);
+        if (!rawSerial || data.settings) {
+          if (data.settings) {
+            this.settings = { ...this.settings, ...data.settings };
+            this.meta = { ...this.meta, settings: this.settings };
+            await saveRemoteMeta(this.baseUrl, this.meta);
+            await this.mirror.applyRemoteSnapshot({ settings: data.settings });
+          } else {
+            await this.refreshSettings().catch(() => {});
+          }
+        }
         return asset;
       } catch (error) {
         if (!isNetworkError(error)) throw error;
       }
     }
+    const prevNext = this.mirror.settings?.defaultSeriesNext;
     const asset = await this.mirror.createAsset(input, { audit });
+    const nextNext = this.mirror.settings?.defaultSeriesNext;
+    if (nextNext !== undefined && nextNext !== prevNext) {
+      this.settings = { ...this.settings, defaultSeriesNext: nextNext };
+      this.meta = { ...this.meta, settings: this.settings };
+      await saveRemoteMeta(this.baseUrl, this.meta);
+      await this._enqueue('settings.update', { patch: { defaultSeriesNext: nextNext } });
+    }
     await this._enqueue('asset.create', { asset: this._assetPayload(asset) });
     return asset;
   }
@@ -856,17 +954,35 @@ export class RemoteStore {
   }
 
   async batchCreateAssets(inputs) {
+    const list = Array.isArray(inputs) ? inputs : [];
+    const needsSeriesRefresh = list.some((item) => !String(item?.serial_number ?? '').trim());
     if (this._readyForServer()) {
       try {
-        const data = await this.request('/api/assets/batch', { method: 'POST', body: { assets: inputs }, admin: true });
+        const data = await this.request('/api/assets/batch', { method: 'POST', body: { assets: list }, admin: true });
         const assets = (data.assets || []).map(hydrateAsset);
         this.mirror.upsertRemoteAssets(assets);
+        if (data.settings) {
+          this.settings = { ...this.settings, ...data.settings };
+          this.meta = { ...this.meta, settings: this.settings };
+          await saveRemoteMeta(this.baseUrl, this.meta);
+          await this.mirror.applyRemoteSnapshot({ settings: data.settings });
+        } else if (needsSeriesRefresh) {
+          await this.refreshSettings().catch(() => {});
+        }
         return assets;
       } catch (error) {
         if (!isNetworkError(error)) throw error;
       }
     }
-    const created = await this.mirror.batchCreateAssets(inputs);
+    const prevNext = this.mirror.settings?.defaultSeriesNext;
+    const created = await this.mirror.batchCreateAssets(list);
+    const nextNext = this.mirror.settings?.defaultSeriesNext;
+    if (nextNext !== undefined && nextNext !== prevNext) {
+      this.settings = { ...this.settings, defaultSeriesNext: nextNext };
+      this.meta = { ...this.meta, settings: this.settings };
+      await saveRemoteMeta(this.baseUrl, this.meta);
+      await this._enqueue('settings.update', { patch: { defaultSeriesNext: nextNext } });
+    }
     await this._enqueue('assets.batch', { assets: created.map((asset) => this._assetPayload(asset)) });
     return created;
   }
@@ -944,8 +1060,27 @@ export class RemoteStore {
   }
 
   async listPendingScans() {
+    if (!this.isOnline()) return [];
     const data = await this.request('/api/scans/pending?limit=20');
     return data.scans || [];
+  }
+
+  async claimPendingScan(id) {
+    if (!this.isOnline()) return { claimed: false, scan: null };
+    try {
+      const data = await this.request(`/api/scans/${encodeURIComponent(id)}/claim`, { method: 'POST', body: {} });
+      return { claimed: true, scan: data.scan || null };
+    } catch (error) {
+      if (error.status === 409) return { claimed: false, scan: null };
+      if (error.status === 404 && error.code === 'NOT_FOUND') {
+        const scan = await this.updateScan(id, {
+          status: 'COMPLETED',
+          details: { external_wifi_scan: true, delivered_to_pwa: true }
+        });
+        return { claimed: true, scan };
+      }
+      throw error;
+    }
   }
 
   async getScan(id) {
@@ -997,7 +1132,7 @@ export class RemoteStore {
   async addAudit(entry) {
     if (this._readyForServer()) {
       try {
-        const data = await this.request('/api/audit', { method: 'POST', body: entry });
+        const data = await this.request('/api/audit', { method: 'POST', body: entry, admin: true });
         if (data.audit) this.mirror.upsertRemoteAudits([data.audit]);
         return data.audit;
       } catch (error) {
@@ -1017,6 +1152,75 @@ export class RemoteStore {
       if (!action && !search && !from && !to) await this.mirror.applyRemoteSnapshot({ audit_logs: audits });
       return audits;
     }, () => this.mirror.listAudit({ limit, action, search, from, to }));
+  }
+
+  async bulkUpdateAssets(ids, patch) {
+    if (this._readyForServer()) {
+      try {
+        const data = await this.request('/api/assets/bulk-update', { method: 'POST', body: { ids, patch }, admin: true });
+        const assets = (data.assets || []).map(hydrateAsset);
+        if (assets.length) this.mirror.upsertRemoteAssets(assets);
+        return { assets, count: data.count ?? assets.length };
+      } catch (error) {
+        if (!isNetworkError(error)) throw error;
+      }
+    }
+    const result = await this.mirror.bulkUpdateAssets(ids, patch);
+    await this._enqueue('assets.bulkUpdate', { ids, patch });
+    return result;
+  }
+
+  async bulkDeleteAssets(ids) {
+    if (this._readyForServer()) {
+      try {
+        const data = await this.request('/api/assets/bulk-delete', { method: 'POST', body: { ids }, admin: true });
+        await this.mirror.bulkDeleteAssets(ids);
+        return { deleted: data.deleted || ids, count: data.count ?? (data.deleted?.length || 0) };
+      } catch (error) {
+        if (!isNetworkError(error)) throw error;
+      }
+    }
+    const result = await this.mirror.bulkDeleteAssets(ids);
+    if (result.count > 0) await this._enqueue('assets.bulkDelete', { ids: result.deleted });
+    return result;
+  }
+
+  async listAssetHistory(assetId, { limit = 30 } = {}) {
+    return this._tryRemote(async () => {
+      const data = await this.request(`/api/assets/${encodeURIComponent(assetId)}/history?limit=${encodeURIComponent(limit)}`, { admin: true });
+      return data.history || [];
+    }, () => this.mirror.listAssetHistory(assetId, { limit }));
+  }
+
+  async batchCompleteActions(payload) {
+    if (this._readyForServer()) {
+      try {
+        const data = await this.request('/api/actions/batch-complete', { method: 'POST', body: payload });
+        const succeeded = (data.succeeded || []).map((entry) => ({
+          asset: entry.asset ? hydrateAsset(entry.asset) : null,
+          scan: entry.scan || null,
+          audit: entry.audit || null
+        }));
+        const assets = succeeded.map((s) => s.asset).filter(Boolean);
+        const scans = succeeded.map((s) => s.scan).filter(Boolean);
+        const audits = succeeded.map((s) => s.audit).filter(Boolean);
+        if (assets.length) this.mirror.upsertRemoteAssets(assets);
+        if (scans.length) this.mirror.upsertRemoteScans(scans);
+        if (audits.length) this.mirror.upsertRemoteAudits(audits);
+        return {
+          action: data.action,
+          user: data.user ? hydrateUser(data.user) : null,
+          succeeded,
+          failed: data.failed || [],
+          total: data.total ?? ((data.succeeded?.length || 0) + (data.failed?.length || 0))
+        };
+      } catch (error) {
+        if (!isNetworkError(error)) throw error;
+      }
+    }
+    const result = await this.mirror.batchCompleteActions(payload);
+    await this._enqueue('action.batchComplete', payload);
+    return result;
   }
 
   async completeAction(payload) {
@@ -1041,7 +1245,7 @@ export class RemoteStore {
     const performedAt = result.audit?.created_at || result.scan?.completed_at || nowIso();
     await this._enqueue('action.complete', {
       ...payload,
-      scanId: payload.scanId || null,
+      scanId: payload.scanId || result.scan?.id || null,
       performedAt
     });
     return result;
@@ -1192,7 +1396,113 @@ export class RemoteStore {
     if (this.mirror) await this.mirror.persistNow();
   }
 
+  startEventStream({ onEvent, onStatus } = {}) {
+    this.stopEventStream();
+    if (typeof fetch !== 'function' || typeof ReadableStream === 'undefined' || isStaticPagesHost(this.baseUrl)) {
+      onStatus?.(false);
+      return;
+    }
+    this._sseActive = true;
+    const run = async () => {
+      let backoff = 1500;
+      while (this._sseActive) {
+        const controller = new AbortController();
+        this._sseController = controller;
+        try {
+          const response = await fetch(`${this.baseUrl}/api/events`, {
+            method: 'GET',
+            headers: { 'X-API-Key': this.apiKey, Accept: 'text/event-stream' },
+            signal: controller.signal
+          });
+          if (!response.ok || !response.body) {
+            onStatus?.(false);
+            throw new Error(`SSE HTTP ${response.status}`);
+          }
+          backoff = 1500;
+          onStatus?.(true);
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let eventName = 'message';
+          while (this._sseActive) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let idx;
+            while ((idx = buffer.indexOf('\n\n')) !== -1) {
+              const block = buffer.slice(0, idx);
+              buffer = buffer.slice(idx + 2);
+              const lines = block.split('\n');
+              const dataLines = [];
+              eventName = 'message';
+              for (const rawLine of lines) {
+                const line = rawLine.replace(/\r$/, '');
+                if (!line || line.startsWith(':')) continue;
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+              if (dataLines.length) {
+                let parsed = {};
+                try { parsed = JSON.parse(dataLines.join('\n')); } catch { parsed = {}; }
+                onEvent?.({ type: eventName, data: parsed });
+              }
+            }
+          }
+        } catch {
+          onStatus?.(false);
+        } finally {
+          onStatus?.(false);
+          if (this._sseController === controller) this._sseController = null;
+        }
+        if (!this._sseActive) break;
+        await new Promise((r) => setTimeout(r, backoff));
+        backoff = Math.min(30000, backoff * 2);
+      }
+    };
+    run().catch(() => {});
+  }
+
+  stopEventStream() {
+    this._sseActive = false;
+    if (this._sseController) {
+      try { this._sseController.abort(); } catch { /* ignore */ }
+      this._sseController = null;
+    }
+  }
+
+  async getAdminOps() {
+    return this.request('/api/admin/ops', { admin: true });
+  }
+
+  async updateAdminOps(patch) {
+    return this.request('/api/admin/ops', { method: 'PUT', body: patch, admin: true });
+  }
+
+  async createServerBackup() {
+    return this.request('/api/admin/backups/create', { method: 'POST', body: {}, admin: true });
+  }
+
+  async downloadServerBackup(filename) {
+    const res = await this.request(`/api/admin/backups/${encodeURIComponent(filename)}`, { raw: true, admin: true });
+    return res.blob();
+  }
+
+  async restoreServerBackup(filename) {
+    const res = await this.request(`/api/admin/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST', body: {}, admin: true });
+    await this._refreshSnapshotInternal().catch(() => {});
+    return res;
+  }
+
+  async testWebhook() {
+    return this.request('/api/admin/webhooks/test', { method: 'POST', body: {}, admin: true });
+  }
+
+  async sendOverdueDigest() {
+    return this.request('/api/admin/webhooks/overdue-digest', { method: 'POST', body: {}, admin: true });
+  }
+
   async dispose() {
+    this.stopEventStream();
     if (this.mirror) await this.mirror.dispose();
   }
 }

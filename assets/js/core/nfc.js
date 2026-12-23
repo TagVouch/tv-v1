@@ -162,7 +162,7 @@ export function friendlyNfcError(error) {
   return error?.message || 'NFC operation failed.';
 }
 
-export async function writeNfcTag({ payload, format = 'json', readOnly = false }) {
+export async function writeNfcTag({ payload, format = 'json', readOnly = false, captureUid = false, captureTimeoutMs = 3500 }) {
   if (!isNfcSupported()) throw new Error('Web NFC is not supported in this browser.');
   const writer = new window.NDEFReader();
   const record = format === 'url'
@@ -172,5 +172,32 @@ export async function writeNfcTag({ payload, format = 'json', readOnly = false }
   if (readOnly) {
     await writer.makeReadOnly();
   }
-  return { written: true, readOnly: Boolean(readOnly) };
+  let uid = null;
+  if (captureUid && typeof writer.scan === 'function') {
+    const controller = new AbortController();
+    let timer = null;
+    try {
+      uid = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          try { writer.onreading = null; writer.onreadingerror = null; } catch { /* ignore */ }
+          try { controller.abort(); } catch { /* ignore */ }
+          resolve(value || null);
+        };
+        timer = setTimeout(() => finish(null), Math.max(500, Number(captureTimeoutMs) || 3500));
+        writer.onreading = (event) => finish(normalizeNfcUid(event?.serialNumber));
+        writer.onreadingerror = () => finish(null);
+        Promise.resolve(writer.scan({ signal: controller.signal })).catch(() => finish(null));
+      });
+    } catch {
+      uid = null;
+    } finally {
+      if (timer) clearTimeout(timer);
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+  }
+  return { written: true, readOnly: Boolean(readOnly), uid };
 }

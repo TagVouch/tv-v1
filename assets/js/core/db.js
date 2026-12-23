@@ -36,6 +36,7 @@ export class SqlDatabase {
 
   initializeFresh() {
     this.db.exec(SCHEMA_SQL);
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_asset_id);');
     const defaults = defaultSettings();
     for (const [key, value] of Object.entries(defaults)) {
       this.run('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', [key, JSON.stringify(value)]);
@@ -64,6 +65,11 @@ export class SqlDatabase {
     }
     if (version < 2) this.backfillCheckoutHolders();
     if (version < 3) this.rebuildAssetsTableForV3();
+    const postColumns = new Set(this.all('PRAGMA table_info(assets)').map((row) => row.name));
+    if (!postColumns.has('due_date')) this.run('ALTER TABLE assets ADD COLUMN due_date TEXT');
+    if (!postColumns.has('parent_asset_id')) this.run('ALTER TABLE assets ADD COLUMN parent_asset_id TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_assets_updated ON assets(updated_at);');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_asset_id);');
     this.redactLogCredentials();
     if (version < SCHEMA_VERSION) {
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);

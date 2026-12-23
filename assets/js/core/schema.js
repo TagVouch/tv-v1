@@ -1,6 +1,6 @@
 import { NDEF_CAPACITIES } from './ndef.js';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 export const ASSET_STATUSES = ['AVAILABLE', 'SIGNED_OUT', 'MAINTENANCE', 'RETIRED'];
 
@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS assets (
   status TEXT NOT NULL DEFAULT 'AVAILABLE',
   checked_out_by TEXT,
   checked_out_at TEXT,
+  due_date TEXT,
+  parent_asset_id TEXT,
   purchase_date TEXT NOT NULL DEFAULT '',
   description TEXT NOT NULL DEFAULT '',
   custom_fields TEXT NOT NULL DEFAULT '{}',
@@ -135,6 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_assets_nfc_uid ON assets(nfc_uid);
 CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);
 CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category);
 CREATE INDEX IF NOT EXISTS idx_assets_verified ON assets(last_verified_at);
+CREATE INDEX IF NOT EXISTS idx_assets_updated ON assets(updated_at);
 CREATE INDEX IF NOT EXISTS idx_scans_status ON scan_events(status);
 CREATE INDEX IF NOT EXISTS idx_scans_created ON scan_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
@@ -268,6 +271,19 @@ export function defaultSettings() {
     catalogView: 'grid',
     adminIdleLockMs: 300000,
     seededSampleData: false,
+    defaultSeriesPrefix: 'TV-',
+    defaultSeriesDigits: 4,
+    defaultSeriesNext: 1,
+    soundFeedback: true,
+    appPublicUrl: '',
+    customLabelSettings: {
+      width: 2.25,
+      height: 1.25,
+      unit: 'in',
+      showAppName: true,
+      showCategory: true,
+      showLocation: true
+    },
     secretsEnabled: false,
     secretsLocked: false
   };

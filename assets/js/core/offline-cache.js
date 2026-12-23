@@ -100,7 +100,7 @@ export async function saveRemoteMeta(baseUrl, meta) {
 }
 
 export function appendOutboxOp(queue, op) {
-  const next = Array.isArray(queue) ? queue.slice() : [];
+  let next = Array.isArray(queue) ? queue.slice() : [];
   const last = next[next.length - 1];
   if (op?.type === 'settings.update' && last?.type === 'settings.update') {
     next[next.length - 1] = {
@@ -111,6 +111,31 @@ export function appendOutboxOp(queue, op) {
       }
     };
     return next;
+  }
+  if (
+    op?.type === 'asset.update'
+    && last?.type === 'asset.update'
+    && op.payload?.id
+    && last.payload?.id === op.payload.id
+  ) {
+    next[next.length - 1] = {
+      ...last,
+      payload: {
+        ...last.payload,
+        patch: { ...(last.payload?.patch || {}), ...(op.payload?.patch || {}) }
+      }
+    };
+    return next;
+  }
+  if (
+    (op?.type === 'asset.photo.set' || op?.type === 'asset.photo.remove')
+    && op.payload?.id
+  ) {
+    const targetId = op.payload.id;
+    next = next.filter((existing) => !(
+      (existing?.type === 'asset.photo.set' || existing?.type === 'asset.photo.remove')
+      && existing.payload?.id === targetId
+    ));
   }
   next.push(op);
   return next;

@@ -8,20 +8,7 @@
   <meta name="robots" content="noindex, follow">
   <meta name="description" content="Page not found on TagVouch. Return to the TagVouch inventory app to scan, verify, and track assets.">
   <title>Page not found – TagVouch</title>
-  <script>
-    (function () {
-      try {
-        var stored = localStorage.getItem('tagvouch.theme');
-        var theme = stored === 'dark' || stored === 'light'
-          ? stored
-          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.dataset.theme = theme;
-        document.documentElement.style.colorScheme = theme;
-        var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute('content', theme === 'dark' ? '#0b1220' : '#4f46e5');
-      } catch (e) { /* localStorage or matchMedia unavailable */ }
-    })();
-  </script>
+  <script src="/assets/js/theme-init.js"></script>
   <link rel="icon" href="/assets/icons/favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="/assets/icons/logo.svg">
   <link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png" sizes="180x180">

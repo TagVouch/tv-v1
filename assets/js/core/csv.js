@@ -2,12 +2,12 @@ import { ASSET_STATUSES, nowIso } from './schema.js';
 
 export const CORE_IMPORT_FIELDS = [
   'serial_number', 'nfc_uid', 'brand', 'model', 'category', 'location',
-  'status', 'checked_out_by', 'checked_out_at', 'purchase_date', 'description',
+  'status', 'checked_out_by', 'checked_out_at', 'due_date', 'parent_asset_id', 'purchase_date', 'description',
   'last_verified_at', 'last_verified_by', 'last_verified_method'
 ];
 
 const NULLABLE_FIELDS = [
-  'nfc_uid', 'checked_out_by', 'checked_out_at',
+  'nfc_uid', 'checked_out_by', 'checked_out_at', 'due_date', 'parent_asset_id',
   'last_verified_at', 'last_verified_by', 'last_verified_method'
 ];
 
@@ -113,6 +113,8 @@ export function rowToAsset(row) {
     status: 'AVAILABLE',
     checked_out_by: null,
     checked_out_at: null,
+    due_date: null,
+    parent_asset_id: null,
     purchase_date: '',
     description: '',
     last_verified_at: null,

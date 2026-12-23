@@ -48,7 +48,13 @@ function fromUrl(raw) {
       };
     }
     if (url.hash && url.hash.length > 1) {
-      const hash = decodeURIComponent(url.hash.slice(1));
+      const hashRaw = url.hash.slice(1);
+      const routeMatch = hashRaw.match(/^\/?(?:scan|station|item|asset)\/([^/?#]+)/i);
+      if (routeMatch && routeMatch[1]) {
+        const targetSerial = clean(decodeURIComponent(routeMatch[1]));
+        if (targetSerial) return { serial: targetSerial, brand: '', model: '', description: '', custom: {} };
+      }
+      const hash = decodeURIComponent(hashRaw);
       if (hash.startsWith('{')) return parseTagPayload(hash);
       const hashParsed = parseTagPayload(hash);
       if (hashParsed.serial) return hashParsed;

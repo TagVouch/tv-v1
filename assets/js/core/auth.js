@@ -1,5 +1,66 @@
+import { pbkdf2Sha256, sha256Bytes } from './pbkdf2-worker.js';
+
 const ITERATIONS = 100000;
 const encoder = new TextEncoder();
+
+export { pbkdf2Sha256 };
+
+let pbkdf2Worker = null;
+let pbkdf2WorkerSeq = 0;
+const pbkdf2Pending = new Map();
+
+function getPbkdf2Worker() {
+  if (pbkdf2Worker) return pbkdf2Worker;
+  if (typeof Worker !== 'function') return null;
+  try {
+    const worker = new Worker(new URL('./pbkdf2-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (event) => {
+      const { id, bits, error } = event.data || {};
+      const entry = pbkdf2Pending.get(id);
+      if (!entry) return;
+      pbkdf2Pending.delete(id);
+      if (error) entry.reject(new Error(error));
+      else entry.resolve(new Uint8Array(bits));
+    };
+    worker.onerror = (event) => {
+      const message = event?.message || 'PBKDF2 worker error.';
+      for (const [, entry] of pbkdf2Pending) entry.reject(new Error(message));
+      pbkdf2Pending.clear();
+      try { worker.terminate(); } catch { /* ignore */ }
+      pbkdf2Worker = null;
+    };
+    pbkdf2Worker = worker;
+    return worker;
+  } catch {
+    return null;
+  }
+}
+
+async function derivePbkdf2Bits(passwordBytes, saltBytes, iterations = ITERATIONS, length = 32) {
+  if (globalThis.crypto?.subtle) {
+    const keyMaterial = await crypto.subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+      keyMaterial,
+      length * 8
+    );
+    return new Uint8Array(bits);
+  }
+  const worker = getPbkdf2Worker();
+  if (worker) {
+    const id = ++pbkdf2WorkerSeq;
+    const pwCopy = passwordBytes.slice();
+    const saltCopy = saltBytes.slice();
+    return new Promise((resolve, reject) => {
+      pbkdf2Pending.set(id, { resolve, reject });
+      worker.postMessage(
+        { id, passwordBytes: pwCopy.buffer, saltBytes: saltCopy.buffer, iterations, length },
+        [pwCopy.buffer, saltCopy.buffer]
+      );
+    });
+  }
+  return pbkdf2Sha256(passwordBytes, saltBytes, iterations, length);
+}
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -14,79 +75,13 @@ function base64ToBytes(value) {
   return out;
 }
 
-const SHA_K = [
-  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
-];
-
-function sha256Bytes(message) {
-  const bytes = typeof message === 'string' ? encoder.encode(message) : message;
-  const bitLength = bytes.length * 8;
-  const padded = new Uint8Array(((bytes.length + 9 + 63) >> 6) << 6);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(padded.length - 8, Math.floor(bitLength / 0x100000000));
-  view.setUint32(padded.length - 4, bitLength >>> 0);
-  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
-  const w = new Uint32Array(64);
-  for (let offset=0; offset<padded.length; offset+=64) {
-    for (let i=0;i<16;i++) w[i]=view.getUint32(offset+i*4);
-    for (let i=16;i<64;i++) {
-      const s0=(Math.imul(w[i-15],0)<<0); void s0;
-      const rotate=(x,n)=>(x>>>n)|(x<<(32-n));
-      const a=rotate(w[i-15],7)^rotate(w[i-15],18)^(w[i-15]>>>3);
-      const b=rotate(w[i-2],17)^rotate(w[i-2],19)^(w[i-2]>>>10);
-      w[i]=(w[i-16]+a+w[i-7]+b)>>>0;
-    }
-    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
-    for (let i=0;i<64;i++) {
-      const rotate=(x,n)=>(x>>>n)|(x<<(32-n));
-      const s1=rotate(e,6)^rotate(e,11)^rotate(e,25);
-      const ch=(e&f)^((~e)&g);
-      const t1=(h+s1+ch+SHA_K[i]+w[i])>>>0;
-      const s0=rotate(a,2)^rotate(a,13)^rotate(a,22);
-      const maj=(a&b)^(a&c)^(b&c);
-      const t2=(s0+maj)>>>0;
-      h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;
-    }
-    h0=(h0+a)>>>0;h1=(h1+b)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;
-    h4=(h4+e)>>>0;h5=(h5+f)>>>0;h6=(h6+g)>>>0;h7=(h7+h)>>>0;
-  }
-  const out=new Uint8Array(32);
-  [h0,h1,h2,h3,h4,h5,h6,h7].forEach((value,i)=>out.set([value>>>24,(value>>>16)&255,(value>>>8)&255,value&255],i*4));
-  return out;
-}
-
-function hmacSha256(key, message) {
-  const blockSize=64;
-  let keyBytes=key;
-  if (keyBytes.length>blockSize) keyBytes=sha256Bytes(keyBytes);
-  const padded=new Uint8Array(blockSize);padded.set(keyBytes);
-  const inner=new Uint8Array(blockSize),outer=new Uint8Array(blockSize);
-  for(let i=0;i<blockSize;i++){inner[i]=padded[i]^0x36;outer[i]=padded[i]^0x5c;}
-  const innerMessage=new Uint8Array(inner.length+message.length);innerMessage.set(inner);innerMessage.set(message,inner.length);
-  const outerMessage=new Uint8Array(outer.length+32);outerMessage.set(outer);outerMessage.set(sha256Bytes(innerMessage),outer.length);
-  return sha256Bytes(outerMessage);
-}
-
-function pbkdf2Sha256(password,salt,iterations,length) {
-  const result=new Uint8Array(length);
-  let offset=0;
-  for(let block=1;offset<length;block++){
-    const saltBlock=new Uint8Array(salt.length+4);saltBlock.set(salt);
-    new DataView(saltBlock.buffer).setUint32(salt.length,block);
-    let u=hmacSha256(password,saltBlock),value=new Uint8Array(u);
-    for(let i=1;i<iterations;i++){u=hmacSha256(password,u);for(let j=0;j<u.length;j++)value[j]^=u[j];}
-    const take=Math.min(length-offset,value.length);result.set(value.subarray(0,take),offset);offset+=take;
-  }
-  return result;
+function constantTimeEqual(a, b) {
+  const left = String(a ?? '');
+  const right = String(b ?? '');
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i += 1) diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return diff === 0;
 }
 
 export function randomSalt() {
@@ -96,18 +91,10 @@ export function randomSalt() {
 }
 
 export async function hashSecret(secret, salt) {
-  if (!globalThis.crypto?.subtle) {
-    const password = encoder.encode(String(secret));
-    const bits = pbkdf2Sha256(password, base64ToBytes(salt), ITERATIONS, 32);
-    return bytesToBase64(bits);
-  }
-  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(String(secret)), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: base64ToBytes(salt), iterations: ITERATIONS, hash: 'SHA-256' },
-    keyMaterial,
-    256
-  );
-  return bytesToBase64(new Uint8Array(bits));
+  const password = encoder.encode(String(secret));
+  const saltBytes = base64ToBytes(salt);
+  const bits = await derivePbkdf2Bits(password, saltBytes, ITERATIONS, 32);
+  return bytesToBase64(bits);
 }
 
 export async function makePinRecord(pin) {
@@ -119,10 +106,7 @@ export async function makePinRecord(pin) {
 export async function verifyPin(pin, hash, salt) {
   if (!hash || !salt) return true;
   const candidate = await hashSecret(pin, salt);
-  if (candidate.length !== hash.length) return false;
-  let diff = 0;
-  for (let i = 0; i < candidate.length; i += 1) diff |= candidate.charCodeAt(i) ^ hash.charCodeAt(i);
-  return diff === 0;
+  return constantTimeEqual(candidate, hash);
 }
 
 export const PIN_MAX_ATTEMPTS = 5;
@@ -134,15 +118,16 @@ export function isValidPin(pin) {
 }
 
 export const USER_CODE_HASH_PREFIX = 'hash:v1:';
+export const USER_CODE_HASH_V2_PREFIX = 'hash:v2:';
 
 export function isHashedUserCode(value) {
-  return typeof value === 'string' && value.startsWith(USER_CODE_HASH_PREFIX);
+  return typeof value === 'string' && (value.startsWith(USER_CODE_HASH_V2_PREFIX) || value.startsWith(USER_CODE_HASH_PREFIX));
 }
 
 export async function hashUserCode(code) {
   const normalized = String(code ?? '').trim().toLowerCase();
   if (!normalized) return '';
-  const data = new TextEncoder().encode(`tagvouch-user-code-v1:${normalized}`);
+  const data = encoder.encode(`tagvouch-user-code-v1:${normalized}`);
   if (!globalThis.crypto?.subtle?.digest) {
     const digestFallback = sha256Bytes(data);
     return Array.from(digestFallback, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -151,13 +136,42 @@ export async function hashUserCode(code) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export async function hashUserCodeV2(code, saltB64 = null) {
+  const normalized = String(code ?? '').trim().toLowerCase();
+  if (!normalized) return '';
+  const salt = saltB64 || randomSalt();
+  const password = encoder.encode(`tagvouch-user-code-v2:${normalized}`);
+  const bits = await derivePbkdf2Bits(password, base64ToBytes(salt), ITERATIONS, 32);
+  return `${USER_CODE_HASH_V2_PREFIX}${salt}:${bytesToBase64(bits)}`;
+}
+
 export async function userCodeMatches(stored, candidate) {
-  const normalized = String(candidate ?? '').trim().toLowerCase();
-  if (!normalized) return false;
-  if (isHashedUserCode(stored)) {
-    return stored === `${USER_CODE_HASH_PREFIX}${await hashUserCode(normalized)}`;
+  const rawStored = String(stored ?? '');
+  const rawCandidate = String(candidate ?? '').trim();
+  if (!rawCandidate) return false;
+  if (isHashedUserCode(rawStored) && isHashedUserCode(rawCandidate)) {
+    return constantTimeEqual(rawStored, rawCandidate);
   }
-  return String(stored ?? '').trim().toLowerCase() === normalized;
+  const normalized = rawCandidate.toLowerCase();
+  if (rawStored.startsWith(USER_CODE_HASH_V2_PREFIX)) {
+    const rest = rawStored.slice(USER_CODE_HASH_V2_PREFIX.length);
+    const sep = rest.indexOf(':');
+    if (sep < 0) return false;
+    const saltB64 = rest.slice(0, sep);
+    const expectedHash = rest.slice(sep + 1);
+    try {
+      const password = encoder.encode(`tagvouch-user-code-v2:${normalized}`);
+      const bits = await derivePbkdf2Bits(password, base64ToBytes(saltB64), ITERATIONS, 32);
+      return constantTimeEqual(bytesToBase64(bits), expectedHash);
+    } catch {
+      return false;
+    }
+  }
+  if (rawStored.startsWith(USER_CODE_HASH_PREFIX)) {
+    const expected = `${USER_CODE_HASH_PREFIX}${await hashUserCode(normalized)}`;
+    return constantTimeEqual(rawStored, expected);
+  }
+  return rawStored.trim().toLowerCase() === normalized;
 }
 
 export function lockoutDurationMs(lockouts) {

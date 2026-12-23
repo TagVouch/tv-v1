@@ -1,5 +1,5 @@
-// Keep in sync with APP_SHELL_VERSION in assets/js/main.js.
-const CACHE_VERSION = 'tagvouch-v33';
+// Keep in sync with APP_SHELL_VERSION in assets/js/views/state.js.
+const CACHE_VERSION = 'tagvouch-v37';
 const APP_SHELL = [
   './',
   './index.html',
@@ -15,11 +15,13 @@ const APP_SHELL = [
   './assets/vendor/sql.js/sql-wasm.js',
   './assets/vendor/sql.js/sql-wasm.wasm',
   './assets/vendor/html5-qrcode/html5-qrcode.min.js',
+  './assets/js/theme-init.js',
   './assets/js/main.js',
   './assets/js/ui/dom.js',
   './assets/js/ui/icons.js',
   './assets/js/core/schema.js',
   './assets/js/core/db.js',
+  './assets/js/core/pbkdf2-worker.js',
   './assets/js/core/auth.js',
   './assets/js/core/payload.js',
   './assets/js/core/ndef.js',
@@ -35,7 +37,17 @@ const APP_SHELL = [
   './assets/js/core/local-store.js',
   './assets/js/core/offline-cache.js',
   './assets/js/core/remote-store.js',
-  './assets/js/core/storage-manager.js'
+  './assets/js/core/storage-manager.js',
+  './assets/js/core/labels.js',
+  './assets/js/core/feedback.js',
+  './assets/js/views/state.js',
+  './assets/js/views/catalog.js',
+  './assets/js/views/onboarding.js',
+  './assets/js/views/admin-labels.js',
+  './assets/js/views/admin-views.js',
+  './assets/js/views/scanner-ui.js',
+  './assets/js/views/batch-cart.js',
+  './assets/js/views/audit-mode.js'
 ];
 
 async function cacheAppShell() {
@@ -85,6 +97,9 @@ self.addEventListener('fetch', (event) => {
     }));
     return;
   }
+
+  // Never intercept or cache API calls on any self-hosted origin.
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
 
   if (request.method !== 'GET') return;
 
